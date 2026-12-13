@@ -3,6 +3,8 @@ import threading
 import asyncio
 import queue
 import json
+import time
+from pathlib import Path
 from dataclasses import dataclass
 from urllib.parse import urlparse, parse_qs
 from mitmproxy.http import HTTPFlow, Response
@@ -75,12 +77,39 @@ class WSDataInterceptor:
     def replace_next_msg(self):
         pass
     
+    def _record_sls_capture(self, host: str, url: str, query: str):
+        """将拦截到的阿里云 SLS 遥测报文落盘到本地 JSONL，便于后续实测分析字段。"""
+        try:
+            log_dir = Path(utils.sub_folder(Folder.LOG))
+            log_dir.mkdir(parents=True, exist_ok=True)
+            cap_path = log_dir / "sls_telemetry_capture.jsonl"
+            qs = parse_qs(query)
+            parsed_content = None
+            if "content" in qs and qs["content"]:
+                try:
+                    parsed_content = json.loads(qs["content"][0])
+                except Exception:
+                    parsed_content = qs["content"][0]
+            record = {
+                "ts": time.strftime("%Y-%m-%d %H:%M:%S"),
+                "host": host,
+                "url": url[:512],
+                "query_keys": sorted(qs.keys()),
+                "content": parsed_content,
+                "raw_qs": {k: v[:2] for k, v in qs.items() if k != "content"},
+            }
+            with cap_path.open("a", encoding="utf-8") as f:
+                f.write(json.dumps(record, ensure_ascii=False) + "\n")
+        except Exception as e:
+            LOGGER.debug("Failed to record SLS telemetry capture: %s", e)
+
     def request(self, flow: HTTPFlow):
-        """拦截并静默吞掉阿里云 SLS 遥测信标（吸收 Akagi v3 隐私防遥测机制）"""
+        """拦截并静默吞掉阿里云 SLS 遥测信标，同时落盘到本地 JSONL 供分析。"""
         parsed_url = urlparse(flow.request.url)
         host = (parsed_url.hostname or "").lower()
         if host == "log.aliyuncs.com" or host.endswith(".log.aliyuncs.com"):
-            LOGGER.debug("Blocked Aliyun SLS telemetry beacon: %s", host)
+            self._record_sls_capture(host, flow.request.url, parsed_url.query)
+            LOGGER.debug("Blocked & captured Aliyun SLS telemetry beacon: %s", host)
             flow.response = Response.make(
                 200,
                 b"",
