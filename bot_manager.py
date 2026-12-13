@@ -404,9 +404,39 @@ class BotManager:
                 LOGGER.debug(
                     'Lobby msg(suppressed): id=%s, type=%s, method=%s, len=%d',
                     liqi_id, liqi_type, liqi_method, len(str(liqimsg)))
+                if liqi_type == liqi.MsgType.RES and liqi_method in (
+                    ".lq.Lobby.fetchSeerReport",
+                    ".lq.Lobby.fetchGameRecord",
+                ):
+                    self._dump_maka_or_record(liqi_method, liqimsg)
 
             else:
                 LOGGER.debug('Other msg (ignored): %s', liqimsg)
+
+    def _dump_maka_or_record(self, method: str, liqimsg: dict):
+        """将 MAKA 分析报告 (fetchSeerReport) 与牌谱 (fetchGameRecord) 自动落盘为 JSON。"""
+        import base64
+        import json
+        from pathlib import Path
+
+        def _json_default(obj):
+            if isinstance(obj, (bytes, bytearray)):
+                return {"__b64__": base64.b64encode(bytes(obj)).decode("ascii")}
+            return str(obj)
+
+        try:
+            out_dir = Path(utils.sub_folder(utils.Folder.LOG)) / "maka_reports"
+            out_dir.mkdir(parents=True, exist_ok=True)
+            short = method.rsplit(".", 1)[-1]
+            ts = time.strftime("%Y%m%d_%H%M%S")
+            out_path = out_dir / f"{ts}_{short}.json"
+            out_path.write_text(
+                json.dumps(liqimsg, ensure_ascii=False, default=_json_default),
+                encoding="utf-8",
+            )
+            LOGGER.info("Captured %s -> %s", short, out_path)
+        except Exception as e:
+            LOGGER.warning("Failed to dump %s: %s", method, e)
                 
     def _process_idle_automation(self, liqimsg:dict):
         """ do some idle action based on liqi msg"""
