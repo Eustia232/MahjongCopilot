@@ -90,6 +90,16 @@ class GameBrowser:
             disable_extensions_except_args = "--disable-extensions-except=" + ",".join(extensions_list)
             load_extension_args = "--load-extension=" + ",".join(extensions_list)
 
+        stealth_args = [
+            "--noerrdialogs",
+            "--no-sandbox",
+            "--ignore-certificate-errors",
+            "--disable-blink-features=AutomationControlled",
+            "--disable-backgrounding-occluded-windows",
+            "--disable-background-timer-throttling",
+            "--disable-renderer-backgrounding",
+            "--no-pings",
+        ]
         LOGGER.info('Starting Chromium, viewport=%dx%d, proxy=%s', self.width, self.height, proxy)
         with sync_playwright() as playwright:
             if enable_chrome_ext:
@@ -103,10 +113,7 @@ class GameBrowser:
                         proxy=proxy_object,
                         ignore_https_errors=True,
                         ignore_default_args=["--enable-automation"],
-                        args=[
-                            "--noerrdialogs",
-                            "--no-sandbox",
-                            "--ignore-certificate-errors",
+                        args=stealth_args + [
                             disable_extensions_except_args,
                             load_extension_args
                         ]
@@ -125,7 +132,7 @@ class GameBrowser:
                         proxy=proxy_object,
                         ignore_https_errors=True,
                         ignore_default_args=["--enable-automation"],
-                        args=["--noerrdialogs", "--no-sandbox", "--ignore-certificate-errors"]
+                        args=stealth_args
                     )
                 except Exception as e:
                     LOGGER.error('Error launching the browser: %s', e, exc_info=True)
@@ -349,27 +356,34 @@ class GameBrowser:
         """ call autohu function in page"""
         self.page.evaluate("() => view.DesktopMgr.Inst.setAutoHule(true)")
 
+    def _ensure_overlay_canvas_js(self) -> str:
+        """生成自愈式 Canvas 获取/重建 JS，防止雀魂 Laya 引擎重建 DOM 导致叠层消失。"""
+        return f"""
+            let canvas = document.getElementById('{self._canvas_id}');
+            if (!canvas) {{
+                canvas = document.createElement('canvas');
+                canvas.id = '{self._canvas_id}';
+                canvas.width = {self.width};
+                canvas.height = {self.height};
+                canvas.style.position = 'fixed';
+                canvas.style.left = '0';
+                canvas.style.top = '0';
+                canvas.style.width = '100vw';
+                canvas.style.height = '100vh';
+                canvas.style.zIndex = '2147483647';
+                canvas.style.pointerEvents = 'none';
+                (document.body || document.documentElement).appendChild(canvas);
+            }}
+        """
+
     def _action_start_overlay(self):
         """ Display overlay on page. Will ignore if already exist, or page is None"""
-
         if self.is_overlay_working():   # skip if overlay already working
             return
         self._canvas_id = utils.random_str(8) # random 8-byte alpha-numeric string
         js_code = f"""(() => {{
-            // Create a canvas element and add it to the document body
-            const canvas = document.createElement('canvas');
-            canvas.id = '{self._canvas_id}';
-            canvas.width = {self.width}; // Width of the canvas
-            canvas.height = {self.height}; // Height of the canvas
-            
-            // Set styles to ensure the canvas is on top
-            canvas.style.position = 'fixed'; // Use 'fixed' or 'absolute' positioning
-            canvas.style.left = '0'; // Position at the top-left corner of the viewport
-            canvas.style.top = '0';
-            canvas.style.zIndex = '9999999'; // High z-index to ensure it is on top
-            canvas.style.pointerEvents = 'none'; // Make the canvas click-through
-            document.body.appendChild(canvas);            
-            }})()"""
+            {self._ensure_overlay_canvas_js()}
+        }})()"""
         self.page.evaluate(js_code)
 
     def _action_stop_overlay(self):
@@ -401,55 +415,63 @@ class GameBrowser:
         if not self.is_overlay_working():
             return
 
+        import json
         font_size, line_space, min_box_width, initial_box_height, box_top, box_left = self._overlay_text_params()
         if options:
             options_data = [[text, f"{perc*100:4.0f}%"] for text, perc in options]
         else:
             options_data = []
 
+        js_line1 = json.dumps(line1, ensure_ascii=False)
+        js_title = json.dumps(option_title, ensure_ascii=False)
+        js_opts = json.dumps(options_data, ensure_ascii=False)
+
         js_code = f"""
         (() => {{
-            const canvas = document.getElementById('{self._canvas_id}');
+            {self._ensure_overlay_canvas_js()}
             if (!canvas || !canvas.getContext) {{
                 return;
             }}
             const ctx = canvas.getContext('2d');
+            const line1 = {js_line1};
+            const optTitle = {js_title};
+            const options = {js_opts};
 
-            // Measure the first line of text to determine box width
-            ctx.font = "{font_size * 2}px Arial";
-            const firstLineMetrics = ctx.measureText("{line1}");
-            let box_width = Math.max(firstLineMetrics.width + {font_size}*2, {min_box_width}); // set minimal width
-            let box_height = {initial_box_height}; // Pre-defined box height based on number of lines
-            
-            // Clear the drawing area
-            ctx.clearRect({box_left}, {box_top}, {self.width}-{box_left}, {initial_box_height});            
-            // Draw the semi-transparent background box
-            ctx.clearRect({box_left}, {box_top}, box_width, box_height);
-            ctx.fillStyle = "rgba(0, 0, 0, 0.5)";
-            ctx.fillRect({box_left}, {box_top}, box_width, box_height);
+            ctx.font = "bold {font_size * 2}px 'Microsoft YaHei', Arial, sans-serif";
+            const firstLineMetrics = ctx.measureText(line1);
+            let box_width = Math.max(firstLineMetrics.width + {font_size} * 2.4, {min_box_width});
+            let box_height = {initial_box_height};
 
-            // Reset font to draw the first line
-            ctx.fillStyle = "#FFFFFF";
+            ctx.clearRect({box_left} - 8, {box_top} - 8, {self.width} - {box_left} + 16, {initial_box_height} + 16);
+            ctx.fillStyle = "rgba(11, 14, 20, 0.78)";
+            ctx.strokeStyle = "rgba(16, 185, 129, 0.72)";
+            ctx.lineWidth = 2;
+            ctx.beginPath();
+            if (ctx.roundRect) {{
+                ctx.roundRect({box_left}, {box_top}, box_width, box_height, 14);
+            }} else {{
+                ctx.rect({box_left}, {box_top}, box_width, box_height);
+            }}
+            ctx.fill();
+            ctx.stroke();
+
+            ctx.fillStyle = "#6ee7b7";
             ctx.textBaseline = "top";
-            ctx.fillText("{line1}", {box_left} + {font_size}, {box_top} + {line_space} * 2);
+            ctx.fillText(line1, {box_left} + {font_size}, {box_top} + {line_space} * 2);
 
-            // Adjust y-position for the subtitle and option lines
-            let yPos = {box_top} + {font_size * 2} + {line_space} * 4; // Position after the first line
-            ctx.font = "{font_size}px Arial"; // Font size for options subtitle and lines
-            
-            // Draw options subtitle
-            ctx.fillText("{option_title}", {box_left} + {font_size}*2, yPos);
-            yPos += {font_size} + {line_space}; // Adjust yPos for option lines
+            let yPos = {box_top} + {font_size * 2} + {line_space} * 4;
+            ctx.font = "{font_size}px 'Microsoft YaHei', Arial, sans-serif";
+            ctx.fillStyle = "#94a3b8";
+            ctx.fillText(optTitle, {box_left} + {font_size} * 1.4, yPos);
+            yPos += {font_size} + {line_space};
 
-            // Draw each option line
-            const options = {options_data};
-            options.forEach(option => {{
+            options.forEach((option, idx) => {{
                 const [text, perc] = option;
-                ctx.fillText(text, {box_left} + {font_size}*2, yPos); // Draw option text
-                // Calculate right-aligned percentage position and draw
-                const percWidth = ctx.measureText(perc).width;
-                ctx.fillText(perc, {box_left} + {font_size}*11, yPos);
-                yPos += {font_size} + {line_space}; // Adjust yPos for the next line
+                ctx.fillStyle = idx === 0 ? "#ffffff" : "#cbd5e1";
+                ctx.fillText(text, {box_left} + {font_size} * 1.4, yPos);
+                ctx.fillStyle = idx === 0 ? "#34d399" : "#94a3b8";
+                ctx.fillText(perc, {box_left} + {font_size} * 11, yPos);
+                yPos += {font_size} + {line_space};
             }});
         }})();"""
         self.page.evaluate(js_code)
@@ -467,10 +489,8 @@ class GameBrowser:
                 return;
             }}
             const ctx = canvas.getContext('2d');
-
-            // Clear the drawing area
-            ctx.clearRect({box_left}, {box_top}, {self.width}-{box_left}, {initial_box_height});
-        }});"""
+            ctx.clearRect({box_left} - 8, {box_top} - 8, {self.width} - {box_left} + 16, {initial_box_height} + 16);
+        }})();"""
         self.page.evaluate(js_code)
         self._last_guide = None
 

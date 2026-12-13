@@ -192,6 +192,7 @@ class ModernWebGUI:
         self.bm = bot_manager
         self.port = _find_free_port(port)
         self._stop_event = threading.Event()
+        self._state_lock = threading.Lock()
         self._server: Optional[ThreadingHTTPServer] = None
         self._app_proc: Optional[subprocess.Popen] = None
 
@@ -199,6 +200,7 @@ class ModernWebGUI:
         st = self.st
         bm = self.bm
         stop_event = self._stop_event
+        state_lock = self._state_lock
 
         class _Handler(BaseHTTPRequestHandler):
             def log_message(self, format, *args):  # pylint: disable=redefined-builtin
@@ -232,7 +234,17 @@ class ModernWebGUI:
                 if self.path != "/api/action":
                     self.send_error(HTTPStatus.NOT_FOUND)
                     return
+                # 防 CSRF：若携带 Origin，仅允许本机回环源
+                origin = (self.headers.get("Origin") or "").strip().lower()
+                if origin and not (
+                    origin.startswith("http://127.0.0.1:") or origin.startswith("http://localhost:")
+                ):
+                    self._send_json({"ok": False, "error": "forbidden origin"}, HTTPStatus.FORBIDDEN)
+                    return
                 length = int(self.headers.get("Content-Length", "0") or "0")
+                if length > 65536:
+                    self._send_json({"ok": False, "error": "payload too large"}, HTTPStatus.REQUEST_ENTITY_TOO_LARGE)
+                    return
                 body = self.rfile.read(length) if length > 0 else b"{}"
                 try:
                     req = json.loads(body.decode("utf-8"))
@@ -242,49 +254,53 @@ class ModernWebGUI:
 
                 action = req.get("action")
                 try:
-                    if action == "start_browser":
-                        if not bm.browser.is_running() and bm.get_game_client_type() != GameClientType.PROXY:
-                            bm.start_browser()
-                    elif action == "toggle_overlay":
-                        if bool(req.get("value")):
-                            bm.enable_overlay()
-                        else:
-                            bm.disable_overlay()
-                        st.save_json()
-                    elif action == "toggle_automation":
-                        if bool(req.get("value")):
-                            bm.enable_automation()
-                        else:
-                            bm.disable_automation()
-                        st.save_json()
-                    elif action == "toggle_autojoin":
-                        if bool(req.get("value")):
-                            bm.enable_autojoin()
-                        else:
-                            bm.disable_autojoin()
-                        st.save_json()
-                    elif action == "select_model":
-                        model_file = str(req.get("model_file") or "").strip()
-                        if model_file:
+                    with state_lock:
+                        if action == "start_browser":
+                            if not bm.browser.is_running() and bm.get_game_client_type() != GameClientType.PROXY:
+                                bm.start_browser()
+                        elif action == "toggle_overlay":
+                            if bool(req.get("value")):
+                                bm.enable_overlay()
+                            else:
+                                bm.disable_overlay()
+                            st.save_json()
+                        elif action == "toggle_automation":
+                            if bool(req.get("value")):
+                                bm.enable_automation()
+                            else:
+                                bm.disable_automation()
+                            st.save_json()
+                        elif action == "toggle_autojoin":
+                            if bool(req.get("value")):
+                                bm.enable_autojoin()
+                            else:
+                                bm.disable_autojoin()
+                            st.save_json()
+                        elif action == "select_model":
+                            model_file = str(req.get("model_file") or "").strip()
+                            allowed_names = {m["name"] for m in _list_local_models()}
+                            if (not model_file) or ("/" in model_file) or ("\\" in model_file) or (model_file not in allowed_names):
+                                self._send_json({"ok": False, "error": "model not in local models whitelist"}, HTTPStatus.BAD_REQUEST)
+                                return
                             st.model_type = "Local"
                             st.model_file = model_file
                             st.save_json()
                             bm.set_bot_update()
-                    elif action == "save_settings":
-                        if "upstream_proxy" in req:
-                            st.upstream_proxy = str(req["upstream_proxy"]).strip()
-                        if "delay_random_lower" in req:
-                            st.delay_random_lower = max(0.0, float(req["delay_random_lower"]))
-                        if "delay_random_upper" in req:
-                            st.delay_random_upper = max(st.delay_random_lower, float(req["delay_random_upper"]))
-                        if "auto_dahai_drag" in req:
-                            st.auto_dahai_drag = bool(req["auto_dahai_drag"])
-                        st.save_json()
-                    elif action == "shutdown":
-                        stop_event.set()
-                    else:
-                        self._send_json({"ok": False, "error": f"unknown action: {action}"}, HTTPStatus.BAD_REQUEST)
-                        return
+                        elif action == "save_settings":
+                            if "upstream_proxy" in req:
+                                st.upstream_proxy = str(req["upstream_proxy"]).strip()
+                            if "delay_random_lower" in req:
+                                st.delay_random_lower = max(0.0, float(req["delay_random_lower"]))
+                            if "delay_random_upper" in req:
+                                st.delay_random_upper = max(st.delay_random_lower, float(req["delay_random_upper"]))
+                            if "auto_dahai_drag" in req:
+                                st.auto_dahai_drag = bool(req["auto_dahai_drag"])
+                            st.save_json()
+                        elif action == "shutdown":
+                            stop_event.set()
+                        else:
+                            self._send_json({"ok": False, "error": f"unknown action: {action}"}, HTTPStatus.BAD_REQUEST)
+                            return
                     self._send_json({"ok": True, "state": build_state_snapshot(st, bm)})
                 except Exception as e:
                     LOGGER.error("Web UI action %s failed: %s", action, e, exc_info=True)

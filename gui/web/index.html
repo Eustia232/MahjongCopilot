@@ -389,6 +389,9 @@ const HONOR_COLOR = { E: '#1e293b', S: '#1e293b', W: '#1e293b', N: '#1e293b', P:
 const SUIT_LABEL = { m: '萬', p: '筒', s: '索' };
 const SUIT_COLOR = { m: '#b91c1c', p: '#1d4ed8', s: '#047857' };
 const CN_NUM = ['零','一','二','三','四','五','六','七','八','九'];
+function escHtml(s) {
+  return String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+}
 
 function renderTileSVG(code, w = 38, h = 52) {
   if (!code || code === '?') {
@@ -459,7 +462,7 @@ function confirmExit() {
 function setPill(id, text, cls) {
   const el = document.getElementById(id);
   el.className = 'pill ' + (cls || '');
-  el.innerHTML = `<span class="dot"></span>${text}`;
+  el.innerHTML = `<span class="dot"></span>${escHtml(text)}`;
 }
 
 function renderState(data) {
@@ -502,7 +505,7 @@ function renderState(data) {
     lastModelsKey = mKey;
     const sel = document.getElementById('model-select');
     sel.innerHTML = models.map(m =>
-      `<option value="${m.name}" ${m.name === cfg.model_file ? 'selected' : ''}>[${m.badge}] ${m.name} (${m.size_mb} MB)</option>`
+      `<option value="${escHtml(m.name)}" ${m.name === cfg.model_file ? 'selected' : ''}>[${escHtml(m.badge)}] ${escHtml(m.name)} (${escHtml(m.size_mb)} MB)</option>`
     ).join('');
   }
   document.getElementById('model-modes').textContent = (st.bot_modes || []).join(' / ') || '加载中';
@@ -524,17 +527,17 @@ function renderState(data) {
     const tileHtml = rec.primary_tile ? `<div class="hero-tile-box">${renderTileSVG(rec.primary_tile, 52, 70)}</div>` : '';
     const topProb = rec.options && rec.options[0] ? `首要置信度 ${rec.options[0].prob}%` : '可执行动作';
     hero.innerHTML = `${tileHtml}<div class="hero-meta">
-      <span class="hero-badge ${badgeCls}">${rec.type.toUpperCase()}</span>
-      <div class="hero-action">${rec.title}</div>
-      <div class="hero-sub">${topProb}</div>
+      <span class="hero-badge ${badgeCls}">${escHtml(rec.type).toUpperCase()}</span>
+      <div class="hero-action">${escHtml(rec.title)}</div>
+      <div class="hero-sub">${escHtml(topProb)}</div>
     </div>`;
 
     optsEl.innerHTML = (rec.options || []).map((o, idx) => `
       <div class="opt-row ${idx === 0 ? 'top1' : ''}">
         <div>${o.is_tile ? renderTileSVG(o.code, 28, 38) : `<span class="pill" style="padding:3px 7px;font-size:11px;">动作</span>`}</div>
-        <div class="opt-label">${o.label}</div>
+        <div class="opt-label">${escHtml(o.label)}</div>
         <div class="bar-track"><div class="bar-fill" style="width:${Math.min(100, Math.max(2, o.prob))}%"></div></div>
-        <div class="opt-pct">${o.prob.toFixed(1)}%</div>
+        <div class="opt-pct">${Number(o.prob).toFixed(1)}%</div>
       </div>
     `).join('');
   } else {

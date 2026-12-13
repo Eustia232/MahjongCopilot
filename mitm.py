@@ -79,9 +79,18 @@ class WSDataInterceptor:
         """拦截并静默吞掉阿里云 SLS 遥测信标（吸收 Akagi v3 隐私防遥测机制）"""
         parsed_url = urlparse(flow.request.url)
         host = (parsed_url.hostname or "").lower()
-        if host.endswith(".log.aliyuncs.com") or host == "majsoul-hk-client.cn-hongkong.log.aliyuncs.com":
+        if host == "log.aliyuncs.com" or host.endswith(".log.aliyuncs.com"):
             LOGGER.debug("Blocked Aliyun SLS telemetry beacon: %s", host)
-            flow.response = Response.make(204, b"", {"Content-Type": "text/plain"})
+            flow.response = Response.make(
+                200,
+                b"",
+                {
+                    "Content-Type": "text/plain",
+                    "Access-Control-Allow-Origin": "*",
+                    "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
+                    "Access-Control-Allow-Headers": "*",
+                },
+            )
             return
     
 SOCKS5 = "socks5"
@@ -139,6 +148,7 @@ class MitmController:
         if self.mode==HTTP:
             if self.upstream_proxy:
                 opts = options.Options(
+                    listen_host="127.0.0.1",
                     listen_port=self.proxy_port,
                     confdir=str(self.mitm_config_folder),
                     mode=[f"upstream:{self.upstream_proxy}"],
@@ -146,12 +156,14 @@ class MitmController:
                 up_log_str = f" (upstream_proxy={self.upstream_proxy})"
             else:
                 opts = options.Options(
+                    listen_host="127.0.0.1",
                     listen_port=self.proxy_port,
                     confdir=str(self.mitm_config_folder),
                 )
             self.proxy_str = f"{HTTP}://{ip_port}"
         elif self.mode==SOCKS5:
             opts = options.Options(
+                listen_host="127.0.0.1",
                 listen_port=self.proxy_port,
                 confdir=str(self.mitm_config_folder),
                 mode=[SOCKS5],

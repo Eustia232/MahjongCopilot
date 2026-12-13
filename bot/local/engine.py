@@ -174,12 +174,15 @@ def get_engine(model_file:str) -> MortalEngine:
     else:
         device = torch.device('cpu')
 
-    state = torch.load(model_file, map_location=device, weights_only=False)
+    state = torch.load(model_file, map_location='cpu', weights_only=False)
 
     if state.get('ensemble_format') == 'zc211_q_avg_v1':
+        raw_members = state.get('members') or []
+        if not raw_members:
+            raise ValueError(f"Ensemble checkpoint {model_file} contains no members")
         members = []
         version = 4
-        for member_state in state['members']:
+        for member_state in raw_members:
             mortal, dqn, version = _build_brain_dqn(member_state)
             members.append((mortal, dqn))
         return EnsembleMortalEngine(

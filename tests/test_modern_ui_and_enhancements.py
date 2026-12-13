@@ -110,13 +110,20 @@ class _DummyBotManager:
 
 def test_aliyun_telemetry_blocked_silently():
     addon = WSDataInterceptor()
-    flow = SimpleNamespace(
-        request=SimpleNamespace(url="https://majsoul-hk-client.cn-hongkong.log.aliyuncs.com/logstores/x/track"),
-        response=None,
-    )
-    addon.request(flow)
-    assert flow.response is not None
-    assert flow.response.status_code == 204
+    for url in (
+        "https://majsoul-hk-client.cn-hongkong.log.aliyuncs.com/logstores/x/track",
+        "https://log.aliyuncs.com/ping",
+    ):
+        flow = SimpleNamespace(request=SimpleNamespace(url=url), response=None)
+        addon.request(flow)
+        assert flow.response is not None
+        assert flow.response.status_code == 200
+        assert flow.response.headers.get("Access-Control-Allow-Origin") == "*"
+
+    # 非 SLS 正常业务域名必须放行
+    normal_flow = SimpleNamespace(request=SimpleNamespace(url="https://game.maj-soul.com/1/version.json"), response=None)
+    addon.request(normal_flow)
+    assert normal_flow.response is None
 
 
 def test_web_ui_http_endpoints(tmp_path):
@@ -179,3 +186,40 @@ def test_browser_launcher_early_exit_does_not_kill_server(tmp_path, monkeypatch)
     gui._stop_event.set()
     t.join(timeout=3.0)
     assert not t.is_alive()
+
+
+def test_security_csrf_origin_and_model_path_traversal_blocked(tmp_path):
+    """P0/P1 安全回归：拒绝外部 Origin CSRF 与 ../ 任意路径模型加载。"""
+    import urllib.error
+    st = Settings(str(tmp_path / "settings.json"))
+    bm = _DummyBotManager(st)
+    gui = ModernWebGUI(st, bm, port=0)
+    url = gui.start_server_only()
+    try:
+        # 1. 外部 Origin CSRF 必须返回 403
+        req_csrf = urllib.request.Request(
+            url + "api/action",
+            data=json.dumps({"action": "toggle_automation", "value": True}).encode("utf-8"),
+            headers={"Content-Type": "application/json", "Origin": "https://evil.example.com"},
+            method="POST",
+        )
+        try:
+            urllib.request.urlopen(req_csrf, timeout=5)
+            assert False, "Expected 403 Forbidden for external Origin"
+        except urllib.error.HTTPError as e:
+            assert e.code == 403
+
+        # 2. 路径穿越 model_file 必须返回 400
+        req_trav = urllib.request.Request(
+            url + "api/action",
+            data=json.dumps({"action": "select_model", "model_file": "../../evil.pth"}).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        try:
+            urllib.request.urlopen(req_trav, timeout=5)
+            assert False, "Expected 400 Bad Request for path traversal model_file"
+        except urllib.error.HTTPError as e:
+            assert e.code == 400
+    finally:
+        gui.shutdown()
