@@ -327,8 +327,14 @@ class ModernWebGUI:
         try:
             # 绝不因 Edge/Chrome 启动器子进程把窗口委派给主进程而误退出；
             # 仅响应 UI「退出」按钮 (/api/action shutdown) 或终端 Ctrl+C。
+            # 同时驱动 BotManager 刷新局内 Overlay 叠层（原由旧 Tkinter 定时器驱动）。
             while not self._stop_event.is_set():
-                self._stop_event.wait(0.4)
+                try:
+                    if hasattr(self.bm, "update_overlay"):
+                        self.bm.update_overlay()
+                except Exception as e:
+                    LOGGER.debug("update_overlay tick error: %s", e)
+                self._stop_event.wait(0.2)
         except KeyboardInterrupt:
             pass
         finally:
