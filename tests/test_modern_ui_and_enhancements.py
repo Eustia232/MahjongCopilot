@@ -153,3 +153,29 @@ def test_web_ui_http_endpoints(tmp_path):
             assert resp["state"]["settings"]["enable_overlay"] is False
     finally:
         gui.shutdown()
+
+
+def test_browser_launcher_early_exit_does_not_kill_server(tmp_path, monkeypatch):
+    """历史 Bug 回归测试：Edge/Chrome 复用主进程导致子进程秒退时，Web UI 绝不能误退出。"""
+    import threading
+    import time
+    import gui.web_ui as web_ui_mod
+
+    class _FastExitProc:
+        def poll(self):
+            return 0  # 模拟启动器子进程瞬间退出
+
+    st = Settings(str(tmp_path / "settings.json"))
+    bm = _DummyBotManager(st)
+    bm.start = lambda: None
+    bm.stop = lambda join_thread=True: None
+    monkeypatch.setattr(web_ui_mod, "_launch_desktop_app_window", lambda url: _FastExitProc())
+
+    gui = ModernWebGUI(st, bm, port=0)
+    t = threading.Thread(target=gui.mainloop, daemon=True)
+    t.start()
+    time.sleep(0.8)
+    assert t.is_alive(), "Web UI must NOT exit just because browser launcher stub exited!"
+    gui._stop_event.set()
+    t.join(timeout=3.0)
+    assert not t.is_alive()

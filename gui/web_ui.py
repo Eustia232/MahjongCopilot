@@ -151,7 +151,9 @@ def build_state_snapshot(st: Settings, bm: BotManager) -> Dict[str, Any]:
 
 
 def _launch_desktop_app_window(url: str) -> Optional[subprocess.Popen]:
-    """优先用本机 Edge/Chrome --app 模式打开无地址栏原生桌面窗口。"""
+    """优先用本机 Edge/Chrome --app 模式（独立 profile）打开无地址栏原生桌面窗口。"""
+    import tempfile
+    profile_dir = str(Path(tempfile.gettempdir()) / "mjcopilot_next_ui_profile")
     candidates = [
         r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
         r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
@@ -165,7 +167,14 @@ def _launch_desktop_app_window(url: str) -> Optional[subprocess.Popen]:
         if exe and os.path.exists(exe):
             try:
                 return subprocess.Popen(
-                    [exe, f"--app={url}", "--window-size=1040,720"],
+                    [
+                        exe,
+                        f"--app={url}",
+                        f"--user-data-dir={profile_dir}",
+                        "--window-size=1080,740",
+                        "--no-first-run",
+                        "--no-default-browser-check",
+                    ],
                     stdout=subprocess.DEVNULL,
                     stderr=subprocess.DEVNULL,
                 )
@@ -291,17 +300,18 @@ class ModernWebGUI:
         return f"http://127.0.0.1:{self.port}/"
 
     def mainloop(self):
-        """启动 BotManager 与现代 Web 桌面窗口，阻塞直到退出。"""
+        """启动 BotManager 与现代 Web 桌面窗口，阻塞直到用户点退出或 Ctrl+C。"""
         self.bm.start()
         url = self.start_server_only()
         LOGGER.info("Modern Web UI listening at %s", url)
+        print(f"\n[MahjongCopilot Next] Web UI 已启动: {url}")
+        print("[MahjongCopilot Next] 请在窗口点击「退出」按钮或按 Ctrl+C 结束程序。\n", flush=True)
         self._app_proc = _launch_desktop_app_window(url)
 
         try:
+            # 绝不因 Edge/Chrome 启动器子进程把窗口委派给主进程而误退出；
+            # 仅响应 UI「退出」按钮 (/api/action shutdown) 或终端 Ctrl+C。
             while not self._stop_event.is_set():
-                if self._app_proc is not None and self._app_proc.poll() is not None:
-                    # 原生 App 窗口被用户关闭
-                    break
                 self._stop_event.wait(0.4)
         except KeyboardInterrupt:
             pass
