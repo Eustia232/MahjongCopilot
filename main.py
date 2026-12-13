@@ -16,7 +16,7 @@ You should have received a copy of the GNU General Public License
 along with this program.  If not, see <https://www.gnu.org/licenses/>.
 """
 
-from gui.main_gui import MainGUI
+import sys
 from common import utils
 from common.log_helper import LogHelper
 from common.settings import Settings
@@ -30,7 +30,12 @@ def main():
     # utils.set_dpi_awareness()
     utils.prevent_sleep()
     bot_manager = BotManager(setting)
-    gui = MainGUI(setting, bot_manager)
+    if "--legacy-tk" in sys.argv:
+        from gui.main_gui import MainGUI
+        gui = MainGUI(setting, bot_manager)
+    else:
+        from gui.web_ui import ModernWebGUI
+        gui = ModernWebGUI(setting, bot_manager)
     gui.mainloop()
 
 if __name__ == "__main__":

@@ -91,25 +91,108 @@ def sample_top_p(logits, p):
     sampled = probs_idx.gather(-1, probs_sort.multinomial(1)).squeeze(-1)
     return sampled
 
+class EnsembleMortalEngine:
+    """多模型 Q 值等权平均集成引擎（支持 ZC211 M00 3-Seed 打包权重）"""
+    def __init__(
+        self,
+        members,
+        version,
+        device=None,
+        enable_amp=False,
+        enable_quick_eval=False,
+        enable_rule_based_agari_guard=False,
+        name='zc211_m00_ensemble',
+        boltzmann_epsilon=0,
+        boltzmann_temp=1,
+        top_p=1,
+    ):
+        self.engine_type = 'mortal'
+        self.device = device or torch.device('cpu')
+        assert isinstance(self.device, torch.device)
+        self.members = [
+            (brain.to(self.device).eval(), dqn.to(self.device).eval())
+            for brain, dqn in members
+        ]
+        self.is_oracle = False
+        self.version = version
+        self.stochastic_latent = False
+        self.enable_amp = enable_amp
+        self.enable_quick_eval = enable_quick_eval
+        self.enable_rule_based_agari_guard = enable_rule_based_agari_guard
+        self.name = name
+        self.boltzmann_epsilon = boltzmann_epsilon
+        self.boltzmann_temp = boltzmann_temp
+        self.top_p = top_p
+
+    def react_batch(self, obs, masks, invisible_obs):
+        with (
+            torch.autocast(self.device.type, enabled=self.enable_amp),
+            torch.no_grad(),
+        ):
+            obs_t = torch.as_tensor(np.stack(obs, axis=0), device=self.device)
+            masks_t = torch.as_tensor(np.stack(masks, axis=0), device=self.device)
+            batch_size = obs_t.shape[0]
+            q_sum = None
+            for brain, dqn in self.members:
+                phi = brain(obs_t)
+                q_i = dqn(phi, masks_t)
+                q_sum = q_i if q_sum is None else (q_sum + q_i)
+            q_out = q_sum / float(len(self.members))
+
+            if self.boltzmann_epsilon > 0:
+                is_greedy = torch.full(
+                    (batch_size,), 1 - self.boltzmann_epsilon, device=self.device
+                ).bernoulli().to(torch.bool)
+                logits = (q_out / self.boltzmann_temp).masked_fill(~masks_t, -torch.inf)
+                sampled = sample_top_p(logits, self.top_p)
+                actions = torch.where(is_greedy, q_out.argmax(-1), sampled)
+            else:
+                is_greedy = torch.ones(batch_size, dtype=torch.bool, device=self.device)
+                actions = q_out.argmax(-1)
+            return actions.tolist(), q_out.tolist(), masks_t.tolist(), is_greedy.tolist()
+
+
+def _build_brain_dqn(state: dict):
+    cfg = state.get('config') or {}
+    version = cfg.get('control', {}).get('version', 4)
+    resnet = cfg.get('resnet', {})
+    conv_channels = resnet.get('conv_channels', 192)
+    num_blocks = resnet.get('num_blocks', 40)
+    mortal = Brain(version=version, conv_channels=conv_channels, num_blocks=num_blocks).eval()
+    dqn = DQN(version=version).eval()
+    mortal.load_state_dict(state['mortal'])
+    dqn.load_state_dict(state['current_dqn'])
+    return mortal, dqn, version
+
+
 def get_engine(model_file:str) -> MortalEngine:
     """ Create and return Mortal engine object
     params:
         model_file(str): Mortal model file path"""
-    # check if GPU is available
     if torch.cuda.is_available():
         device = torch.device('cuda')
     else:
         device = torch.device('cpu')
 
-    # Get the path of control_state_file = current directory / control_state_file
-    state = torch.load(model_file, map_location=device)
+    state = torch.load(model_file, map_location=device, weights_only=False)
 
-    mortal = Brain(version=state['config']['control']['version'],
-        conv_channels=state['config']['resnet']['conv_channels'],
-        num_blocks=state['config']['resnet']['num_blocks']).eval()
-    dqn = DQN(version=state['config']['control']['version']).eval()
-    mortal.load_state_dict(state['mortal'])
-    dqn.load_state_dict(state['current_dqn'])
+    if state.get('ensemble_format') == 'zc211_q_avg_v1':
+        members = []
+        version = 4
+        for member_state in state['members']:
+            mortal, dqn, version = _build_brain_dqn(member_state)
+            members.append((mortal, dqn))
+        return EnsembleMortalEngine(
+            members=members,
+            version=version,
+            device=device,
+            enable_amp=False,
+            enable_quick_eval=False,
+            enable_rule_based_agari_guard=False,
+            name=state.get('name', 'zc211_m00_ensemble'),
+        )
+
+    mortal, dqn, version = _build_brain_dqn(state)
 
     engine = MortalEngine(
         mortal,
@@ -120,7 +203,7 @@ def get_engine(model_file:str) -> MortalEngine:
         enable_quick_eval = False,
         enable_rule_based_agari_guard = False,
         name = 'mortal',
-        version = state['config']['control']['version'],
+        version = version,
     )
 
     return engine

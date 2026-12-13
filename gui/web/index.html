@@ -1,0 +1,589 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>MahjongCopilot · Next</title>
+<style>
+  :root {
+    --bg: #0b0e14;
+    --bg-grad: radial-gradient(circle at 15% 10%, rgba(16, 185, 129, 0.14), transparent 45%),
+               radial-gradient(circle at 85% 85%, rgba(245, 158, 11, 0.10), transparent 45%),
+               #0b0e14;
+    --panel: rgba(20, 26, 36, 0.78);
+    --panel-border: rgba(255, 255, 255, 0.08);
+    --panel-hover: rgba(255, 255, 255, 0.13);
+    --text: #eef2f8;
+    --muted: #8a95a8;
+    --emerald: #10b981;
+    --emerald-soft: rgba(16, 185, 129, 0.16);
+    --gold: #f59e0b;
+    --gold-soft: rgba(245, 158, 11, 0.16);
+    --rose: #f43f5e;
+    --rose-soft: rgba(244, 63, 94, 0.16);
+    --sky: #38bdf8;
+    --radius: 16px;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    font-family: "Segoe UI", "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
+    background: var(--bg-grad);
+    color: var(--text);
+    min-height: 100vh;
+    overflow-x: hidden;
+    user-select: none;
+  }
+  .app {
+    max-width: 1120px;
+    margin: 0 auto;
+    padding: 18px 20px 24px;
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+  }
+  /* 顶栏 */
+  .topbar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 12px 18px;
+    background: var(--panel);
+    border: 1px solid var(--panel-border);
+    border-radius: var(--radius);
+    backdrop-filter: blur(14px);
+  }
+  .brand {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+  }
+  .logo {
+    width: 36px; height: 36px;
+    border-radius: 10px;
+    background: linear-gradient(135deg, #10b981, #059669 60%, #f59e0b);
+    display: grid; place-items: center;
+    font-weight: 800; font-size: 18px; color: #081016;
+    box-shadow: 0 4px 18px rgba(16, 185, 129, 0.32);
+  }
+  .brand-title { font-size: 16px; font-weight: 700; letter-spacing: 0.3px; }
+  .brand-sub { font-size: 11px; color: var(--muted); margin-top: 1px; }
+  .top-actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+  .pill {
+    display: inline-flex; align-items: center; gap: 6px;
+    padding: 6px 11px; border-radius: 999px;
+    font-size: 12px; font-weight: 600;
+    background: rgba(255,255,255,0.05);
+    border: 1px solid var(--panel-border);
+    color: var(--muted);
+  }
+  .pill.ok { background: var(--emerald-soft); border-color: rgba(16,185,129,0.35); color: #6ee7b7; }
+  .pill.warn { background: var(--gold-soft); border-color: rgba(245,158,11,0.35); color: #fcd34d; }
+  .pill.err { background: var(--rose-soft); border-color: rgba(244,63,94,0.35); color: #fda4af; }
+  .dot { width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
+  .btn {
+    border: none; cursor: pointer;
+    padding: 9px 16px; border-radius: 11px;
+    font-size: 13px; font-weight: 600;
+    transition: all 0.16s ease;
+    display: inline-flex; align-items: center; gap: 6px;
+  }
+  .btn-primary {
+    background: linear-gradient(135deg, #10b981, #059669);
+    color: #06130e;
+    box-shadow: 0 4px 16px rgba(16, 185, 129, 0.28);
+  }
+  .btn-primary:hover:not(:disabled) { transform: translateY(-1px); filter: brightness(1.08); }
+  .btn-primary:disabled { opacity: 0.45; cursor: not-allowed; box-shadow: none; }
+  .btn-ghost {
+    background: rgba(255,255,255,0.06);
+    color: var(--text);
+    border: 1px solid var(--panel-border);
+  }
+  .btn-ghost:hover { background: rgba(255,255,255,0.11); }
+  .btn-danger {
+    background: var(--rose-soft);
+    color: #fda4af;
+    border: 1px solid rgba(244,63,94,0.3);
+  }
+  .btn-danger:hover { background: rgba(244,63,94,0.28); }
+
+  /* 主网格 */
+  .grid {
+    display: grid;
+    grid-template-columns: 1.55fr 1fr;
+    gap: 14px;
+  }
+  @media (max-width: 860px) { .grid { grid-template-columns: 1fr; } }
+  .col { display: flex; flex-direction: column; gap: 14px; }
+  .card {
+    background: var(--panel);
+    border: 1px solid var(--panel-border);
+    border-radius: var(--radius);
+    padding: 16px 18px;
+    backdrop-filter: blur(14px);
+  }
+  .card-head {
+    display: flex; align-items: center; justify-content: space-between;
+    margin-bottom: 12px;
+  }
+  .card-title {
+    font-size: 13px; font-weight: 700; text-transform: uppercase;
+    letter-spacing: 0.8px; color: var(--muted);
+  }
+
+  /* AI 决策主舞台 */
+  .hero-rec {
+    display: flex; align-items: center; gap: 18px;
+    padding: 14px 16px;
+    border-radius: 13px;
+    background: linear-gradient(135deg, rgba(16,185,129,0.12), rgba(15,23,42,0.5));
+    border: 1px solid rgba(16,185,129,0.25);
+    min-height: 98px;
+  }
+  .hero-rec.idle {
+    background: rgba(255,255,255,0.03);
+    border-color: var(--panel-border);
+    justify-content: center;
+    color: var(--muted);
+    font-size: 13px;
+  }
+  .hero-tile-box { flex-shrink: 0; }
+  .hero-meta { display: flex; flex-direction: column; gap: 4px; }
+  .hero-badge {
+    display: inline-block; width: fit-content;
+    font-size: 11px; font-weight: 700; padding: 2px 8px;
+    border-radius: 6px; background: var(--emerald-soft); color: #6ee7b7;
+  }
+  .hero-badge.reach { background: var(--gold-soft); color: #fcd34d; }
+  .hero-badge.hora { background: var(--rose-soft); color: #fda4af; }
+  .hero-action { font-size: 22px; font-weight: 800; letter-spacing: 0.3px; }
+  .hero-sub { font-size: 12px; color: var(--muted); }
+
+  /* 候选概率条 */
+  .options { display: flex; flex-direction: column; gap: 8px; margin-top: 14px; }
+  .opt-row {
+    display: grid; grid-template-columns: 44px 72px 1fr 52px;
+    align-items: center; gap: 10px;
+    padding: 6px 10px; border-radius: 10px;
+    background: rgba(255,255,255,0.03);
+    border: 1px solid rgba(255,255,255,0.04);
+  }
+  .opt-row.top1 { background: rgba(16,185,129,0.09); border-color: rgba(16,185,129,0.25); }
+  .opt-label { font-size: 13px; font-weight: 600; }
+  .bar-track {
+    height: 8px; border-radius: 99px;
+    background: rgba(255,255,255,0.08);
+    overflow: hidden;
+  }
+  .bar-fill {
+    height: 100%; border-radius: 99px;
+    background: linear-gradient(90deg, #10b981, #34d399);
+    transition: width 0.2s ease;
+  }
+  .opt-row:not(.top1) .bar-fill { background: linear-gradient(90deg, #475569, #64748b); }
+  .opt-pct { font-size: 12px; font-weight: 700; text-align: right; font-variant-numeric: tabular-nums; }
+
+  /* 局况与手牌 */
+  .round-meta {
+    display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+    margin-bottom: 12px; font-size: 12px; color: var(--muted);
+  }
+  .round-chip {
+    padding: 4px 10px; border-radius: 8px;
+    background: rgba(255,255,255,0.06); color: var(--text); font-weight: 600;
+  }
+  .hand-tray {
+    display: flex; align-items: flex-end; gap: 4px; flex-wrap: wrap;
+    padding: 12px; border-radius: 12px;
+    background: rgba(0,0,0,0.28);
+    border: 1px solid rgba(255,255,255,0.05);
+    min-height: 76px;
+  }
+  .hand-sep { width: 10px; }
+  .tile-wrap {
+    position: relative; display: inline-flex;
+    transition: transform 0.16s ease;
+  }
+  .tile-wrap.highlight {
+    transform: translateY(-7px);
+    filter: drop-shadow(0 6px 10px rgba(16, 185, 129, 0.55));
+  }
+  .tile-wrap.highlight::after {
+    content: ""; position: absolute; left: 4px; right: 4px; bottom: -5px;
+    height: 3px; border-radius: 99px; background: #10b981;
+  }
+
+  /* 控制开关与表单 */
+  .ctrl-list { display: flex; flex-direction: column; gap: 10px; }
+  .ctrl-row {
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 10px 12px; border-radius: 11px;
+    background: rgba(255,255,255,0.03);
+    border: 1px solid rgba(255,255,255,0.05);
+  }
+  .ctrl-name { font-size: 13px; font-weight: 600; }
+  .ctrl-desc { font-size: 11px; color: var(--muted); margin-top: 2px; }
+
+  .switch {
+    position: relative; width: 42px; height: 24px; flex-shrink: 0;
+  }
+  .switch input { opacity: 0; width: 0; height: 0; }
+  .slider {
+    position: absolute; inset: 0; cursor: pointer;
+    background: rgba(255,255,255,0.14); border-radius: 99px;
+    transition: 0.2s;
+  }
+  .slider::before {
+    content: ""; position: absolute; width: 18px; height: 18px;
+    left: 3px; top: 3px; border-radius: 50%; background: #fff;
+    transition: 0.2s;
+  }
+  .switch input:checked + .slider { background: var(--emerald); }
+  .switch input:checked + .slider::before { transform: translateX(18px); }
+
+  select, input[type="text"], input[type="number"] {
+    width: 100%; padding: 9px 11px; border-radius: 10px;
+    background: rgba(0,0,0,0.35); color: var(--text);
+    border: 1px solid var(--panel-border);
+    font-size: 13px; outline: none;
+  }
+  select:focus, input:focus { border-color: rgba(16,185,129,0.55); }
+  .form-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 8px; }
+  .field label { display: block; font-size: 11px; color: var(--muted); margin-bottom: 4px; }
+
+  /* 预留 AKASHA v3 读牌卡 */
+  .akasha-card {
+    background: linear-gradient(135deg, rgba(56,189,248,0.09), rgba(16,185,129,0.06));
+    border: 1px dashed rgba(56,189,248,0.3);
+    font-size: 12px; color: #bae6fd; line-height: 1.55;
+  }
+  .err-banner {
+    display: none; padding: 10px 14px; border-radius: 11px;
+    background: var(--rose-soft); border: 1px solid rgba(244,63,94,0.35);
+    color: #fecdd3; font-size: 12px;
+  }
+</style>
+</head>
+<body>
+<div class="app">
+  <!-- 顶部栏 -->
+  <header class="topbar">
+    <div class="brand">
+      <div class="logo">雀</div>
+      <div>
+        <div class="brand-title">MahjongCopilot · Next</div>
+        <div class="brand-sub">ZC211 3-Seed 王者引擎 · 免证书直连 · 阿里云遥测静默拦截</div>
+      </div>
+    </div>
+    <div class="top-actions">
+      <span id="pill-mitm" class="pill"><span class="dot"></span>代理启动中</span>
+      <span id="pill-bot" class="pill"><span class="dot"></span>模型加载中</span>
+      <button id="btn-browser" class="btn btn-primary" onclick="sendAction('start_browser')">▶ 启动雀魂浏览器</button>
+      <button class="btn btn-danger" onclick="confirmExit()">退出</button>
+    </div>
+  </header>
+
+  <div id="err-banner" class="err-banner"></div>
+
+  <main class="grid">
+    <!-- 左栏：AI 推荐与手牌 -->
+    <div class="col">
+      <section class="card">
+        <div class="card-head">
+          <span class="card-title">AI 实时决策建议</span>
+          <span id="pill-calc" class="pill">待命中</span>
+        </div>
+        <div id="hero-rec" class="hero-rec idle">等待进入雀魂对局，AI 推荐切牌与概率分布将实时显示在此</div>
+        <div id="options-list" class="options"></div>
+      </section>
+
+      <section class="card">
+        <div class="card-head">
+          <span class="card-title">当前手牌与局况</span>
+          <span id="reach-indicator" class="pill">未立直</span>
+        </div>
+        <div id="round-meta" class="round-meta">
+          <span class="round-chip">等待开局</span>
+        </div>
+        <div id="hand-tray" class="hand-tray"></div>
+      </section>
+
+      <section class="card akasha-card">
+        <div class="card-head" style="margin-bottom:6px;">
+          <span class="card-title" style="color:#7dd3fc;">AKASHA v3 · BeliefNet 读牌热力图（就绪位）</span>
+          <span class="pill" style="color:#7dd3fc;border-color:rgba(56,189,248,0.35);">Gate 2 训练中</span>
+        </div>
+        待 Phase II Gate 2 的 51×34 结构化猜牌信念网出炉后，此处将实时渲染三家立直待牌概率与放铳危险度热力条。
+      </section>
+    </div>
+
+    <!-- 右栏：模型与控制台 -->
+    <div class="col">
+      <section class="card">
+        <div class="card-head">
+          <span class="card-title">本地模型切换</span>
+          <span id="model-modes" class="pill">4P</span>
+        </div>
+        <select id="model-select" onchange="onModelChange(this.value)"></select>
+        <div id="bot-info-txt" style="font-size:11px;color:var(--muted);margin-top:8px;">正在读取本地模型...</div>
+      </section>
+
+      <section class="card">
+        <div class="card-head">
+          <span class="card-title">实战开关</span>
+        </div>
+        <div class="ctrl-list">
+          <div class="ctrl-row">
+            <div>
+              <div class="ctrl-name">局内悬浮层 Overlay</div>
+              <div class="ctrl-desc">在雀魂画面内直接高亮推荐切牌</div>
+            </div>
+            <label class="switch"><input id="sw-overlay" type="checkbox" onchange="sendAction('toggle_overlay',{value:this.checked})"><span class="slider"></span></label>
+          </div>
+          <div class="ctrl-row">
+            <div>
+              <div class="ctrl-name">自动出牌 Automation</div>
+              <div class="ctrl-desc">按拟人随机延迟自动执行 AI 决策</div>
+            </div>
+            <label class="switch"><input id="sw-auto" type="checkbox" onchange="sendAction('toggle_automation',{value:this.checked})"><span class="slider"></span></label>
+          </div>
+          <div class="ctrl-row">
+            <div>
+              <div class="ctrl-name">自动续局 Auto Join</div>
+              <div class="ctrl-desc">对局结束后自动匹配下一盘</div>
+            </div>
+            <label class="switch"><input id="sw-join" type="checkbox" onchange="sendAction('toggle_autojoin',{value:this.checked})"><span class="slider"></span></label>
+          </div>
+        </div>
+      </section>
+
+      <section class="card">
+        <div class="card-head">
+          <span class="card-title">快捷设置</span>
+          <button class="btn btn-ghost" style="padding:5px 11px;font-size:12px;" onclick="saveSettings()">保存</button>
+        </div>
+        <div class="field">
+          <label>上游代理（留空直连，如 http://127.0.0.1:17890）</label>
+          <input id="inp-proxy" type="text" placeholder="留空直连" />
+        </div>
+        <div class="form-grid">
+          <div class="field">
+            <label>最小出牌延迟 (秒)</label>
+            <input id="inp-dmin" type="number" step="0.2" min="0" />
+          </div>
+          <div class="field">
+            <label>最大出牌延迟 (秒)</label>
+            <input id="inp-dmax" type="number" step="0.2" min="0" />
+          </div>
+        </div>
+      </section>
+    </div>
+  </main>
+</div>
+
+<script>
+const WIND_MAP = { E: '东', S: '南', W: '西', N: '北' };
+const HONOR_TEXT = { E: '東', S: '南', W: '西', N: '北', P: '白', F: '發', C: '中' };
+const HONOR_COLOR = { E: '#1e293b', S: '#1e293b', W: '#1e293b', N: '#1e293b', P: '#94a3b8', F: '#059669', C: '#dc2626' };
+const SUIT_LABEL = { m: '萬', p: '筒', s: '索' };
+const SUIT_COLOR = { m: '#b91c1c', p: '#1d4ed8', s: '#047857' };
+const CN_NUM = ['零','一','二','三','四','五','六','七','八','九'];
+
+function renderTileSVG(code, w = 38, h = 52) {
+  if (!code || code === '?') {
+    return `<svg width="${w}" height="${h}" viewBox="0 0 38 52"><rect x="1" y="1" width="36" height="50" rx="6" fill="#0f766e" stroke="#2dd4bf" stroke-width="1.2"/><rect x="5" y="5" width="28" height="42" rx="3" fill="none" stroke="rgba(255,255,255,0.25)"/></svg>`;
+  }
+  const isRed = code.endsWith('r') || code.startsWith('0');
+  const clean = code.replace('r', '');
+  let topTxt = '', botTxt = '', color = '#1e293b';
+  if (HONOR_TEXT[clean]) {
+    topTxt = HONOR_TEXT[clean];
+    color = HONOR_COLOR[clean];
+  } else {
+    const num = clean[0] === '0' ? 5 : parseInt(clean[0], 10);
+    const suit = clean[1];
+    topTxt = suit === 'm' ? CN_NUM[num] : String(num);
+    botTxt = SUIT_LABEL[suit] || '';
+    color = isRed ? '#dc2626' : (SUIT_COLOR[suit] || '#1e293b');
+  }
+  const bg = isRed ? '#fff1f2' : '#f8fafc';
+  const stroke = isRed ? '#f43f5e' : '#cbd5e1';
+  const body = botTxt
+    ? `<text x="19" y="23" text-anchor="middle" font-size="16" font-weight="800" fill="${color}">${topTxt}</text>
+       <text x="19" y="42" text-anchor="middle" font-size="13" font-weight="800" fill="${color}">${botTxt}</text>`
+    : `<text x="19" y="34" text-anchor="middle" font-size="22" font-weight="900" fill="${color}">${topTxt}</text>`;
+  const redDot = isRed ? `<circle cx="31" cy="8" r="3" fill="#dc2626"/>` : '';
+  return `<svg width="${w}" height="${h}" viewBox="0 0 38 52">
+    <rect x="1" y="1" width="36" height="50" rx="6" fill="${bg}" stroke="${stroke}" stroke-width="1.4"/>
+    <rect x="2.5" y="46" width="33" height="3.5" rx="1.5" fill="rgba(15,23,42,0.14)"/>
+    ${body}${redDot}
+  </svg>`;
+}
+
+let settingsHydrated = false;
+let lastModelsKey = '';
+
+async function sendAction(action, extra = {}) {
+  try {
+    const res = await fetch('/api/action', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action, ...extra }),
+    });
+    const data = await res.json();
+    if (data.state) renderState(data.state);
+  } catch (e) {
+    console.error(e);
+  }
+}
+
+function onModelChange(val) {
+  sendAction('select_model', { model_file: val });
+}
+
+function saveSettings() {
+  sendAction('save_settings', {
+    upstream_proxy: document.getElementById('inp-proxy').value,
+    delay_random_lower: parseFloat(document.getElementById('inp-dmin').value || '1'),
+    delay_random_upper: parseFloat(document.getElementById('inp-dmax').value || '4'),
+  });
+}
+
+function confirmExit() {
+  if (confirm('确定要退出 MahjongCopilot 吗？')) {
+    sendAction('shutdown').then(() => window.close());
+  }
+}
+
+function setPill(id, text, cls) {
+  const el = document.getElementById(id);
+  el.className = 'pill ' + (cls || '');
+  el.innerHTML = `<span class="dot"></span>${text}`;
+}
+
+function renderState(data) {
+  const st = data.status || {};
+  const cfg = data.settings || {};
+
+  setPill('pill-mitm', st.mitm_running ? `代理 :${cfg.mitm_port} · 防遥测` : '代理未启动', st.mitm_running ? 'ok' : 'warn');
+  if (st.bot_created) {
+    setPill('pill-bot', `引擎就绪 (${(st.bot_modes || []).join('/') || '4P'})`, 'ok');
+  } else if (st.bot_loading) {
+    setPill('pill-bot', '正在加载模型...', 'warn');
+  } else {
+    setPill('pill-bot', '模型未加载', 'err');
+  }
+
+  const btnB = document.getElementById('btn-browser');
+  btnB.disabled = st.browser_running || st.client_type === 'PROXY';
+  btnB.textContent = st.browser_running ? '✓ 雀魂浏览器运行中' : '▶ 启动雀魂浏览器';
+
+  const errEl = document.getElementById('err-banner');
+  if (st.error) { errEl.style.display = 'block'; errEl.textContent = '运行提示: ' + st.error; }
+  else { errEl.style.display = 'none'; }
+
+  // 开关同步
+  document.getElementById('sw-overlay').checked = !!cfg.enable_overlay;
+  document.getElementById('sw-auto').checked = !!cfg.enable_automation;
+  document.getElementById('sw-join').checked = !!cfg.auto_join_game;
+
+  if (!settingsHydrated) {
+    document.getElementById('inp-proxy').value = cfg.upstream_proxy || '';
+    document.getElementById('inp-dmin').value = cfg.delay_random_lower ?? 1.0;
+    document.getElementById('inp-dmax').value = cfg.delay_random_upper ?? 4.0;
+    settingsHydrated = true;
+  }
+
+  // 模型下拉
+  const models = data.models || [];
+  const mKey = models.map(m => m.name).join('|') + '::' + cfg.model_file;
+  if (mKey !== lastModelsKey) {
+    lastModelsKey = mKey;
+    const sel = document.getElementById('model-select');
+    sel.innerHTML = models.map(m =>
+      `<option value="${m.name}" ${m.name === cfg.model_file ? 'selected' : ''}>[${m.badge}] ${m.name} (${m.size_mb} MB)</option>`
+    ).join('');
+  }
+  document.getElementById('model-modes').textContent = (st.bot_modes || []).join(' / ') || '加载中';
+  document.getElementById('bot-info-txt').textContent = st.bot_info || `当前权重: ${cfg.model_file}`;
+
+  // 计算状态
+  if (st.syncing) setPill('pill-calc', '同步牌局中...', 'warn');
+  else if (st.calculating) setPill('pill-calc', 'AI 思考中...', 'warn');
+  else if (st.in_game) setPill('pill-calc', '对局实时联动中', 'ok');
+  else setPill('pill-calc', '等待开局', '');
+
+  // AI 推荐渲染
+  const rec = data.reaction;
+  const hero = document.getElementById('hero-rec');
+  const optsEl = document.getElementById('options-list');
+  if (rec) {
+    hero.className = 'hero-rec';
+    const badgeCls = rec.type === 'reach' ? 'reach' : (rec.type === 'hora' ? 'hora' : '');
+    const tileHtml = rec.primary_tile ? `<div class="hero-tile-box">${renderTileSVG(rec.primary_tile, 52, 70)}</div>` : '';
+    const topProb = rec.options && rec.options[0] ? `首要置信度 ${rec.options[0].prob}%` : '可执行动作';
+    hero.innerHTML = `${tileHtml}<div class="hero-meta">
+      <span class="hero-badge ${badgeCls}">${rec.type.toUpperCase()}</span>
+      <div class="hero-action">${rec.title}</div>
+      <div class="hero-sub">${topProb}</div>
+    </div>`;
+
+    optsEl.innerHTML = (rec.options || []).map((o, idx) => `
+      <div class="opt-row ${idx === 0 ? 'top1' : ''}">
+        <div>${o.is_tile ? renderTileSVG(o.code, 28, 38) : `<span class="pill" style="padding:3px 7px;font-size:11px;">动作</span>`}</div>
+        <div class="opt-label">${o.label}</div>
+        <div class="bar-track"><div class="bar-fill" style="width:${Math.min(100, Math.max(2, o.prob))}%"></div></div>
+        <div class="opt-pct">${o.prob.toFixed(1)}%</div>
+      </div>
+    `).join('');
+  } else {
+    hero.className = 'hero-rec idle';
+    hero.textContent = st.in_game ? '当前非自方决策回合，静待对手出牌...' : '等待进入雀魂对局，AI 推荐切牌与概率分布将实时显示在此';
+    optsEl.innerHTML = '';
+  }
+
+  // 局况与手牌
+  const g = data.game;
+  const rm = document.getElementById('round-meta');
+  const tray = document.getElementById('hand-tray');
+  if (g && g.my_tehai && g.my_tehai.length) {
+    const bw = WIND_MAP[g.bakaze] || g.bakaze || '';
+    const jw = WIND_MAP[g.jikaze] || g.jikaze || '';
+    rm.innerHTML = `
+      <span class="round-chip">${bw}${g.kyoku || 1}局 · ${g.honba || 0}本场</span>
+      <span class="round-chip">自风 ${jw}</span>
+    `;
+    const otherReach = (g.player_reached || []).filter((r, i) => r && i !== g.self_seat).length;
+    setPill('reach-indicator', g.self_reached ? '己方已立直' : (otherReach > 0 ? `他家 ${otherReach} 人立直` : '平和进行中'), (g.self_reached || otherReach > 0) ? 'warn' : 'ok');
+
+    const hi = rec ? rec.primary_tile : null;
+    let hiUsed = false;
+    const renderHandTile = (t) => {
+      let cls = 'tile-wrap';
+      if (hi && !hiUsed && t === hi) { cls += ' highlight'; hiUsed = true; }
+      return `<div class="${cls}">${renderTileSVG(t, 38, 52)}</div>`;
+    };
+    let html = g.my_tehai.map(renderHandTile).join('');
+    if (g.my_tsumohai && g.my_tsumohai !== '?') {
+      html += '<div class="hand-sep"></div>' + renderHandTile(g.my_tsumohai);
+    }
+    tray.innerHTML = html;
+  } else {
+    rm.innerHTML = '<span class="round-chip">等待进入牌局</span>';
+    setPill('reach-indicator', '未开局', '');
+    tray.innerHTML = '<span style="font-size:12px;color:var(--muted);align-self:center;">进入雀魂对局后将在此实时渲染 13+1 张矢量手牌</span>';
+  }
+}
+
+async function poll() {
+  try {
+    const res = await fetch('/api/state', { cache: 'no-store' });
+    if (res.ok) renderState(await res.json());
+  } catch (e) {}
+  setTimeout(poll, 250);
+}
+poll();
+</script>
+</body>
+</html>

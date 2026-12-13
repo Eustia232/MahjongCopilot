@@ -5,7 +5,7 @@ import queue
 import json
 from dataclasses import dataclass
 from urllib.parse import urlparse, parse_qs
-from mitmproxy.http import HTTPFlow
+from mitmproxy.http import HTTPFlow, Response
 from mitmproxy import options
 from mitmproxy.tools.dump import DumpMaster
 import common.utils as utils
@@ -76,20 +76,13 @@ class WSDataInterceptor:
         pass
     
     def request(self, flow: HTTPFlow):
-        """ handler for request"""
+        """拦截并静默吞掉阿里云 SLS 遥测信标（吸收 Akagi v3 隐私防遥测机制）"""
         parsed_url = urlparse(flow.request.url)
-        if parsed_url.hostname == "majsoul-hk-client.cn-hongkong.log.aliyuncs.com":
-            qs = parse_qs(parsed_url.query)
-            try:
-                content = json.loads(qs["content"][0])
-                if content["type"] == "re_err":
-                    LOGGER.warning("Majsoul Aliyun Error (killed): %s", str(qs))
-                    flow.kill()
-                else:
-                    # LOGGER.debug("Majsoul Aliyun Log detected, len = %d", len(str(qs)))
-                    LOGGER.debug("Majsoul Aliyun Log: %s", qs)
-            except:
-                return
+        host = (parsed_url.hostname or "").lower()
+        if host.endswith(".log.aliyuncs.com") or host == "majsoul-hk-client.cn-hongkong.log.aliyuncs.com":
+            LOGGER.debug("Blocked Aliyun SLS telemetry beacon: %s", host)
+            flow.response = Response.make(204, b"", {"Content-Type": "text/plain"})
+            return
     
 SOCKS5 = "socks5"
 HTTP = "http"

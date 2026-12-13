@@ -101,10 +101,12 @@ class GameBrowser:
                         headless=False,
                         viewport={'width': self.width, 'height': self.height},
                         proxy=proxy_object,
+                        ignore_https_errors=True,
                         ignore_default_args=["--enable-automation"],
                         args=[
                             "--noerrdialogs",
                             "--no-sandbox",
+                            "--ignore-certificate-errors",
                             disable_extensions_except_args,
                             load_extension_args
                         ]
@@ -121,8 +123,9 @@ class GameBrowser:
                         headless=False,
                         viewport={'width': self.width, 'height': self.height},
                         proxy=proxy_object,
+                        ignore_https_errors=True,
                         ignore_default_args=["--enable-automation"],
-                        args=["--noerrdialogs", "--no-sandbox"]
+                        args=["--noerrdialogs", "--no-sandbox", "--ignore-certificate-errors"]
                     )
                 except Exception as e:
                     LOGGER.error('Error launching the browser: %s', e, exc_info=True)
