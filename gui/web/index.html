@@ -263,6 +263,52 @@
     background: var(--rose-soft); border: 1px solid rgba(244,63,94,0.35);
     color: #fecdd3; font-size: 12px;
   }
+
+  /* 完整设置模态弹窗 */
+  .modal-backdrop {
+    display: none; position: fixed; inset: 0; z-index: 900;
+    background: rgba(5, 8, 14, 0.72); backdrop-filter: blur(8px);
+    align-items: center; justify-content: center; padding: 18px;
+  }
+  .modal-backdrop.open { display: flex; }
+  .modal {
+    width: 100%; max-width: 720px; max-height: 88vh;
+    background: #121722; border: 1px solid rgba(255,255,255,0.12);
+    border-radius: 18px; display: flex; flex-direction: column;
+    box-shadow: 0 24px 64px rgba(0,0,0,0.65); overflow: hidden;
+  }
+  .modal-head {
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 14px 20px; border-bottom: 1px solid var(--panel-border);
+  }
+  .modal-title { font-size: 15px; font-weight: 700; }
+  .tabs {
+    display: flex; gap: 6px; padding: 10px 20px 0;
+    border-bottom: 1px solid var(--panel-border);
+  }
+  .tab-btn {
+    border: none; background: transparent; color: var(--muted);
+    padding: 8px 14px; font-size: 13px; font-weight: 600;
+    cursor: pointer; border-bottom: 2px solid transparent;
+  }
+  .tab-btn.active { color: #6ee7b7; border-bottom-color: var(--emerald); }
+  .modal-body { padding: 16px 20px; overflow-y: auto; flex: 1; }
+  .tab-pane { display: none; flex-direction: column; gap: 12px; }
+  .tab-pane.active { display: flex; }
+  .modal-foot {
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 12px 20px; border-top: 1px solid var(--panel-border);
+    background: rgba(0,0,0,0.22);
+  }
+  .toast {
+    position: fixed; right: 20px; bottom: 20px; z-index: 999;
+    padding: 10px 16px; border-radius: 11px; font-size: 13px; font-weight: 600;
+    background: rgba(16,185,129,0.95); color: #05130d;
+    box-shadow: 0 10px 28px rgba(0,0,0,0.45);
+    opacity: 0; transform: translateY(10px); pointer-events: none;
+    transition: all 0.2s ease;
+  }
+  .toast.show { opacity: 1; transform: translateY(0); }
 </style>
 </head>
 <body>
@@ -280,6 +326,8 @@
       <span id="pill-mitm" class="pill"><span class="dot"></span>代理启动中</span>
       <span id="pill-bot" class="pill"><span class="dot"></span>模型加载中</span>
       <button id="btn-browser" class="btn btn-primary" onclick="sendAction('start_browser')">▶ 启动雀魂浏览器</button>
+      <button class="btn btn-ghost" onclick="openSettingsModal()">⚙ 完整设置</button>
+      <button class="btn btn-ghost" onclick="sendAction('open_log_folder')" title="打开日志 / MAKA 报告 / SLS 抓包目录">📁 日志</button>
       <button class="btn btn-danger" onclick="confirmExit()">退出</button>
     </div>
   </header>
@@ -361,7 +409,10 @@
       <section class="card">
         <div class="card-head">
           <span class="card-title">快捷设置</span>
-          <button class="btn btn-ghost" style="padding:5px 11px;font-size:12px;" onclick="saveSettings()">保存</button>
+          <div style="display:flex;gap:6px;">
+            <button class="btn btn-ghost" style="padding:5px 10px;font-size:12px;" onclick="openSettingsModal()">全部项</button>
+            <button class="btn btn-primary" style="padding:5px 11px;font-size:12px;" onclick="saveQuickSettings()">保存</button>
+          </div>
         </div>
         <div class="field">
           <label>上游代理（留空直连，如 http://127.0.0.1:17890）</label>
@@ -381,6 +432,151 @@
     </div>
   </main>
 </div>
+
+<!-- 完整设置弹窗 -->
+<div id="settings-modal" class="modal-backdrop" onclick="if(event.target===this) closeSettingsModal()">
+  <div class="modal">
+    <div class="modal-head">
+      <div class="modal-title">⚙ 完整设置（全量对齐原版配置）</div>
+      <button class="btn btn-ghost" style="padding:4px 10px;" onclick="closeSettingsModal()">✕</button>
+    </div>
+    <div class="tabs">
+      <button class="tab-btn active" onclick="switchTab('tab-general', this)">常规与网络</button>
+      <button class="tab-btn" onclick="switchTab('tab-model', this)">AI 模型</button>
+      <button class="tab-btn" onclick="switchTab('tab-auto', this)">自动与拟人化</button>
+      <button class="tab-btn" onclick="switchTab('tab-join', this)">自动续局</button>
+    </div>
+    <div class="modal-body">
+      <div id="tab-general" class="tab-pane active">
+        <div class="ctrl-row">
+          <div><div class="ctrl-name">启动时自动打开雀魂浏览器</div><div class="ctrl-desc">打开软件后自动拉起内置浏览器</div></div>
+          <label class="switch"><input id="s-auto-launch" type="checkbox"><span class="slider"></span></label>
+        </div>
+        <div class="form-grid">
+          <div class="field">
+            <label>浏览器分辨率</label>
+            <select id="s-size">
+              <option value="960x540">960 x 540</option>
+              <option value="1280x720">1280 x 720</option>
+              <option value="1600x900">1600 x 900</option>
+              <option value="1920x1080">1920 x 1080</option>
+              <option value="2560x1440">2560 x 1440</option>
+              <option value="3840x2160">3840 x 2160</option>
+            </select>
+          </div>
+          <div class="field">
+            <label>界面语言</label>
+            <select id="s-lang"></select>
+          </div>
+        </div>
+        <div class="field"><label>雀魂网址 (Majsoul URL)</label><input id="s-ms-url" type="text" /></div>
+        <div class="form-grid">
+          <div class="field"><label>MITM 代理端口（重启生效）</label><input id="s-mitm-port" type="number" min="1024" max="65535" /></div>
+          <div class="field"><label>上游代理（重启生效）</label><input id="s-upstream" type="text" placeholder="留空直连" /></div>
+        </div>
+        <div class="ctrl-row">
+          <div><div class="ctrl-name">启用 Chrome 扩展 (crx/)</div></div>
+          <label class="switch"><input id="s-chrome-ext" type="checkbox"><span class="slider"></span></label>
+        </div>
+        <div class="ctrl-row">
+          <div><div class="ctrl-name">Steam 客户端代理注入 (Proxinject)</div><div class="ctrl-desc">修改后需重启软件生效</div></div>
+          <label class="switch"><input id="s-proxinject" type="checkbox"><span class="slider"></span></label>
+        </div>
+      </div>
+
+      <div id="tab-model" class="tab-pane">
+        <div class="field"><label>模型类型 (Model Type)</label><select id="s-model-type"></select></div>
+        <div class="form-grid">
+          <div class="field"><label>4P 本地模型 (.pth)</label><select id="s-model-4p"></select></div>
+          <div class="field"><label>3P 本地模型 (.pth)</label><select id="s-model-3p"></select></div>
+        </div>
+        <div class="field"><label>Akagi OT URL</label><input id="s-akagi-url" type="text" /></div>
+        <div class="field"><label>Akagi OT API Key</label><input id="s-akagi-key" type="text" /></div>
+        <div class="field"><label>MJAPI URL</label><input id="s-mjapi-url" type="text" /></div>
+        <div class="form-grid">
+          <div class="field"><label>MJAPI User</label><input id="s-mjapi-user" type="text" /></div>
+          <div class="field"><label>MJAPI Secret</label><input id="s-mjapi-secret" type="text" /></div>
+        </div>
+        <div class="field"><label>MJAPI Model Select</label><input id="s-mjapi-model" type="text" /></div>
+      </div>
+
+      <div id="tab-auto" class="tab-pane">
+        <div class="ctrl-row">
+          <div><div class="ctrl-name">鼠标随机移动轨迹</div><div class="ctrl-desc">点击前模拟拟人化随机曲线偏移</div></div>
+          <label class="switch"><input id="s-rand-move" type="checkbox"><span class="slider"></span></label>
+        </div>
+        <div class="ctrl-row">
+          <div><div class="ctrl-name">闲置鼠标游走</div><div class="ctrl-desc">非自方回合偶尔轻微晃动鼠标</div></div>
+          <label class="switch"><input id="s-idle-move" type="checkbox"><span class="slider"></span></label>
+        </div>
+        <div class="ctrl-row">
+          <div><div class="ctrl-name">拖拽切牌</div><div class="ctrl-desc">优先用拖拽而非纯双击切牌</div></div>
+          <label class="switch"><input id="s-drag-dahai" type="checkbox"><span class="slider"></span></label>
+        </div>
+        <div class="form-grid">
+          <div class="field">
+            <label>AI 动作随机化档位 (0=100%严格按首选)</label>
+            <select id="s-rand-choice">
+              <option value="0">0 (关闭 · 100%严格首选)</option>
+              <option value="1">1 (轻微拟人)</option>
+              <option value="2">2</option>
+              <option value="3">3</option>
+              <option value="4">4</option>
+              <option value="5">5 (最大随机)</option>
+            </select>
+          </div>
+          <div class="field">
+            <label>自动回复表情概率</label>
+            <select id="s-emoji-rate">
+              <option value="0">0% (关闭)</option>
+              <option value="0.1">10%</option><option value="0.2">20%</option>
+              <option value="0.3">30%</option><option value="0.4">40%</option>
+              <option value="0.5">50%</option><option value="0.6">60%</option>
+              <option value="0.7">70%</option><option value="0.8">80%</option>
+              <option value="0.9">90%</option><option value="1">100%</option>
+            </select>
+          </div>
+        </div>
+        <div class="form-grid">
+          <div class="field"><label>最小思考延迟 (秒)</label><input id="s-dmin" type="number" step="0.2" min="0" /></div>
+          <div class="field"><label>最大思考延迟 (秒)</label><input id="s-dmax" type="number" step="0.2" min="0" /></div>
+        </div>
+      </div>
+
+      <div id="tab-join" class="tab-pane">
+        <div class="form-grid">
+          <div class="field">
+            <label>自动匹配段位场</label>
+            <select id="s-join-level">
+              <option value="0">铜之间 (Bronze)</option>
+              <option value="1">银之间 (Silver)</option>
+              <option value="2">金之间 (Gold)</option>
+              <option value="3">玉之间 (Jade)</option>
+              <option value="4">王座之间 (Throne)</option>
+            </select>
+          </div>
+          <div class="field">
+            <label>自动匹配模式</label>
+            <select id="s-join-mode">
+              <option value="4E">四人东 (4E)</option>
+              <option value="4S">四人南 (4S)</option>
+              <option value="3E">三人东 (3E)</option>
+              <option value="3S">三人南 (3S)</option>
+            </select>
+          </div>
+        </div>
+      </div>
+    </div>
+    <div class="modal-foot">
+      <span style="font-size:12px;color:var(--muted);">部分网络/代理项修改后需重启软件生效</span>
+      <div style="display:flex;gap:8px;">
+        <button class="btn btn-ghost" onclick="closeSettingsModal()">取消</button>
+        <button class="btn btn-primary" onclick="saveFullSettings()">保存全部设置</button>
+      </div>
+    </div>
+  </div>
+</div>
+<div id="toast" class="toast"></div>
 
 <script>
 const WIND_MAP = { E: '东', S: '南', W: '西', N: '北' };
@@ -426,6 +622,14 @@ function renderTileSVG(code, w = 38, h = 52) {
 
 let settingsHydrated = false;
 let lastModelsKey = '';
+let latestState = null;
+
+function showToast(msg) {
+  const t = document.getElementById('toast');
+  t.textContent = msg;
+  t.classList.add('show');
+  setTimeout(() => t.classList.remove('show'), 2600);
+}
 
 async function sendAction(action, extra = {}) {
   try {
@@ -436,21 +640,127 @@ async function sendAction(action, extra = {}) {
     });
     const data = await res.json();
     if (data.state) renderState(data.state);
+    return data;
   } catch (e) {
     console.error(e);
+    return null;
   }
 }
 
 function onModelChange(val) {
-  sendAction('select_model', { model_file: val });
+  sendAction('select_model', { model_file: val }).then(() => showToast('正在热切换模型: ' + val));
 }
 
-function saveSettings() {
-  sendAction('save_settings', {
+async function saveQuickSettings() {
+  const res = await sendAction('save_settings', {
     upstream_proxy: document.getElementById('inp-proxy').value,
     delay_random_lower: parseFloat(document.getElementById('inp-dmin').value || '1'),
     delay_random_upper: parseFloat(document.getElementById('inp-dmax').value || '4'),
   });
+  if (res && res.ok) {
+    showToast(res.need_restart_mitm ? '已保存（代理改动重启生效）' : '快捷设置已保存');
+  }
+}
+
+function switchTab(tabId, btn) {
+  document.querySelectorAll('.tab-pane').forEach(p => p.classList.remove('active'));
+  document.querySelectorAll('.tab-btn').forEach(b => b.classList.remove('active'));
+  document.getElementById(tabId).classList.add('active');
+  btn.classList.add('active');
+}
+
+function openSettingsModal() {
+  if (!latestState) return;
+  const cfg = latestState.settings || {};
+  const meta = latestState.meta || {};
+  const models = latestState.models || [];
+
+  document.getElementById('s-auto-launch').checked = !!cfg.auto_launch_browser;
+  document.getElementById('s-size').value = `${cfg.browser_width}x${cfg.browser_height}`;
+  document.getElementById('s-ms-url').value = cfg.ms_url || '';
+  document.getElementById('s-mitm-port').value = cfg.mitm_port ?? 10999;
+  document.getElementById('s-upstream').value = cfg.upstream_proxy || '';
+  document.getElementById('s-chrome-ext').checked = !!cfg.enable_chrome_ext;
+  document.getElementById('s-proxinject').checked = !!cfg.enable_proxinject;
+
+  const langSel = document.getElementById('s-lang');
+  langSel.innerHTML = (meta.languages || []).map(l =>
+    `<option value="${escHtml(l.code)}" ${l.code === cfg.language ? 'selected' : ''}>${escHtml(l.name)}</option>`
+  ).join('');
+
+  const mtSel = document.getElementById('s-model-type');
+  mtSel.innerHTML = (meta.model_types || ['Local']).map(t =>
+    `<option value="${escHtml(t)}" ${t === cfg.model_type ? 'selected' : ''}>${escHtml(t)}</option>`
+  ).join('');
+
+  const optHtml = (cur) => `<option value="">(空)</option>` + models.map(m =>
+    `<option value="${escHtml(m.name)}" ${m.name === cur ? 'selected' : ''}>[${escHtml(m.badge)}] ${escHtml(m.name)}</option>`
+  ).join('');
+  document.getElementById('s-model-4p').innerHTML = optHtml(cfg.model_file);
+  document.getElementById('s-model-3p').innerHTML = optHtml(cfg.model_file_3p);
+
+  document.getElementById('s-akagi-url').value = cfg.akagi_ot_url || '';
+  document.getElementById('s-akagi-key').value = cfg.akagi_ot_apikey || '';
+  document.getElementById('s-mjapi-url').value = cfg.mjapi_url || '';
+  document.getElementById('s-mjapi-user').value = cfg.mjapi_user || '';
+  document.getElementById('s-mjapi-secret').value = cfg.mjapi_secret || '';
+  document.getElementById('s-mjapi-model').value = cfg.mjapi_model_select || '';
+
+  document.getElementById('s-rand-move').checked = !!cfg.auto_random_move;
+  document.getElementById('s-idle-move').checked = !!cfg.auto_idle_move;
+  document.getElementById('s-drag-dahai').checked = !!cfg.auto_dahai_drag;
+  document.getElementById('s-rand-choice').value = String(cfg.ai_randomize_choice ?? 1);
+  document.getElementById('s-emoji-rate').value = String(Math.round((cfg.auto_reply_emoji_rate ?? 0.3) * 10) / 10);
+  document.getElementById('s-dmin').value = cfg.delay_random_lower ?? 1.0;
+  document.getElementById('s-dmax').value = cfg.delay_random_upper ?? 4.0;
+
+  document.getElementById('s-join-level').value = String(cfg.auto_join_level ?? 1);
+  document.getElementById('s-join-mode').value = cfg.auto_join_mode || '4E';
+
+  document.getElementById('settings-modal').classList.add('open');
+}
+
+function closeSettingsModal() {
+  document.getElementById('settings-modal').classList.remove('open');
+}
+
+async function saveFullSettings() {
+  const [bw, bh] = (document.getElementById('s-size').value || '1600x900').split('x').map(Number);
+  const payload = {
+    auto_launch_browser: document.getElementById('s-auto-launch').checked,
+    browser_width: bw,
+    browser_height: bh,
+    ms_url: document.getElementById('s-ms-url').value,
+    mitm_port: parseInt(document.getElementById('s-mitm-port').value || '10999', 10),
+    upstream_proxy: document.getElementById('s-upstream').value,
+    enable_chrome_ext: document.getElementById('s-chrome-ext').checked,
+    enable_proxinject: document.getElementById('s-proxinject').checked,
+    language: document.getElementById('s-lang').value,
+    model_type: document.getElementById('s-model-type').value,
+    model_file: document.getElementById('s-model-4p').value,
+    model_file_3p: document.getElementById('s-model-3p').value,
+    akagi_ot_url: document.getElementById('s-akagi-url').value,
+    akagi_ot_apikey: document.getElementById('s-akagi-key').value,
+    mjapi_url: document.getElementById('s-mjapi-url').value,
+    mjapi_user: document.getElementById('s-mjapi-user').value,
+    mjapi_secret: document.getElementById('s-mjapi-secret').value,
+    mjapi_model_select: document.getElementById('s-mjapi-model').value,
+    auto_random_move: document.getElementById('s-rand-move').checked,
+    auto_idle_move: document.getElementById('s-idle-move').checked,
+    auto_dahai_drag: document.getElementById('s-drag-dahai').checked,
+    ai_randomize_choice: parseInt(document.getElementById('s-rand-choice').value || '0', 10),
+    auto_reply_emoji_rate: parseFloat(document.getElementById('s-emoji-rate').value || '0'),
+    delay_random_lower: parseFloat(document.getElementById('s-dmin').value || '1'),
+    delay_random_upper: parseFloat(document.getElementById('s-dmax').value || '4'),
+    auto_join_level: parseInt(document.getElementById('s-join-level').value || '1', 10),
+    auto_join_mode: document.getElementById('s-join-mode').value,
+  };
+  const res = await sendAction('save_settings', payload);
+  if (res && res.ok) {
+    settingsHydrated = false;
+    closeSettingsModal();
+    showToast(res.need_restart_mitm ? '全部设置已保存（代理/端口需重启生效）' : (res.reloading_bot ? '已保存，正在重载 AI 模型...' : '全部设置已保存！'));
+  }
 }
 
 function confirmExit() {
@@ -466,6 +776,7 @@ function setPill(id, text, cls) {
 }
 
 function renderState(data) {
+  latestState = data;
   const st = data.status || {};
   const cfg = data.settings || {};
 

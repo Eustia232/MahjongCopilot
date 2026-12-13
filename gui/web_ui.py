@@ -14,12 +14,14 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
+from bot import MODEL_TYPE_STRINGS
 from bot_manager import BotManager, mjai_reaction_2_guide
 from common import utils
+from common.lan_str import LAN_OPTIONS
 from common.log_helper import LOGGER
 from common.mj_helper import GameInfo, MJAI_AKA_DORAS, MJAI_TILES_34, MjaiType
 from common.settings import Settings
-from common.utils import Folder, GameClientType, GameMode
+from common.utils import Folder, GAME_MODES, GameClientType, GameMode
 
 
 WEB_DIR = Path(__file__).resolve().parent / "web"
@@ -131,18 +133,42 @@ def build_state_snapshot(st: Settings, bm: BotManager) -> Dict[str, Any]:
             "error": err_str,
         },
         "settings": {
-            "model_type": st.model_type,
-            "model_file": st.model_file,
-            "model_file_3p": st.model_file_3p,
-            "enable_overlay": bool(st.enable_overlay),
-            "enable_automation": bool(st.enable_automation),
-            "auto_join_game": bool(st.auto_join_game),
-            "auto_dahai_drag": bool(st.auto_dahai_drag),
-            "delay_random_lower": float(st.delay_random_lower),
-            "delay_random_upper": float(st.delay_random_upper),
+            "auto_launch_browser": bool(st.auto_launch_browser),
+            "browser_width": int(st.browser_width),
+            "browser_height": int(st.browser_height),
+            "ms_url": str(st.ms_url),
+            "enable_chrome_ext": bool(st.enable_chrome_ext),
             "mitm_port": int(st.mitm_port),
             "upstream_proxy": str(st.upstream_proxy or ""),
-            "ms_url": str(st.ms_url),
+            "enable_proxinject": bool(st.enable_proxinject),
+            "language": str(st.language),
+            "model_type": str(st.model_type),
+            "model_file": str(st.model_file),
+            "model_file_3p": str(st.model_file_3p),
+            "akagi_ot_url": str(st.akagi_ot_url or ""),
+            "akagi_ot_apikey": str(st.akagi_ot_apikey or ""),
+            "mjapi_url": str(st.mjapi_url or ""),
+            "mjapi_user": str(st.mjapi_user or ""),
+            "mjapi_secret": str(st.mjapi_secret or ""),
+            "mjapi_models": list(st.mjapi_models or []),
+            "mjapi_model_select": str(st.mjapi_model_select or ""),
+            "enable_overlay": bool(st.enable_overlay),
+            "enable_automation": bool(st.enable_automation),
+            "auto_idle_move": bool(st.auto_idle_move),
+            "auto_random_move": bool(st.auto_random_move),
+            "auto_dahai_drag": bool(st.auto_dahai_drag),
+            "ai_randomize_choice": int(st.ai_randomize_choice),
+            "auto_reply_emoji_rate": float(st.auto_reply_emoji_rate),
+            "delay_random_lower": float(st.delay_random_lower),
+            "delay_random_upper": float(st.delay_random_upper),
+            "auto_join_game": bool(st.auto_join_game),
+            "auto_join_level": int(st.auto_join_level),
+            "auto_join_mode": str(st.auto_join_mode),
+        },
+        "meta": {
+            "model_types": list(MODEL_TYPE_STRINGS),
+            "languages": [{"code": k, "name": v.LANGUAGE_NAME} for k, v in LAN_OPTIONS.items()],
+            "game_modes": list(GAME_MODES),
         },
         "models": _list_local_models(),
         "game": game_payload,
@@ -287,15 +313,99 @@ class ModernWebGUI:
                             st.save_json()
                             bm.set_bot_update()
                         elif action == "save_settings":
+                            need_bot_reload = False
+                            need_restart_mitm = False
+                            allowed_names = {""} | {m["name"] for m in _list_local_models()}
+
+                            if "auto_launch_browser" in req:
+                                st.auto_launch_browser = bool(req["auto_launch_browser"])
+                            if "browser_width" in req and "browser_height" in req:
+                                bw, bh = int(req["browser_width"]), int(req["browser_height"])
+                                if 320 <= bw <= 7680 and 240 <= bh <= 4320:
+                                    st.browser_width, st.browser_height = bw, bh
+                            if "ms_url" in req and str(req["ms_url"]).strip():
+                                st.ms_url = str(req["ms_url"]).strip()
+                            if "enable_chrome_ext" in req:
+                                st.enable_chrome_ext = bool(req["enable_chrome_ext"])
+                            if "mitm_port" in req:
+                                mp = int(req["mitm_port"])
+                                if st.valid_mitm_port(mp) and mp != st.mitm_port:
+                                    st.mitm_port = mp
+                                    need_restart_mitm = True
                             if "upstream_proxy" in req:
-                                st.upstream_proxy = str(req["upstream_proxy"]).strip()
+                                up = str(req["upstream_proxy"]).strip()
+                                if up != st.upstream_proxy:
+                                    st.upstream_proxy = up
+                                    need_restart_mitm = True
+                            if "enable_proxinject" in req:
+                                pi = bool(req["enable_proxinject"])
+                                if pi != st.enable_proxinject:
+                                    st.enable_proxinject = pi
+                                    need_restart_mitm = True
+                            if "language" in req and req["language"] in LAN_OPTIONS:
+                                st.language = str(req["language"])
+
+                            # AI 模型配置
+                            if "model_type" in req and req["model_type"] in MODEL_TYPE_STRINGS:
+                                if st.model_type != req["model_type"]:
+                                    st.model_type = str(req["model_type"])
+                                    need_bot_reload = True
+                            for mf_key in ("model_file", "model_file_3p"):
+                                if mf_key in req:
+                                    val = str(req[mf_key] or "").strip()
+                                    if ("/" in val) or ("\\" in val) or (val not in allowed_names):
+                                        self._send_json({"ok": False, "error": f"{mf_key} not in whitelist"}, HTTPStatus.BAD_REQUEST)
+                                        return
+                                    if getattr(st, mf_key) != val:
+                                        setattr(st, mf_key, val)
+                                        need_bot_reload = True
+                            for str_key in ("akagi_ot_url", "akagi_ot_apikey", "mjapi_url", "mjapi_user", "mjapi_secret", "mjapi_model_select"):
+                                if str_key in req:
+                                    val = str(req[str_key] or "").strip()
+                                    if getattr(st, str_key) != val:
+                                        setattr(st, str_key, val)
+                                        need_bot_reload = True
+
+                            # 自动打牌与拟人化
+                            if "auto_idle_move" in req:
+                                st.auto_idle_move = bool(req["auto_idle_move"])
+                            if "auto_random_move" in req:
+                                st.auto_random_move = bool(req["auto_random_move"])
+                            if "auto_dahai_drag" in req:
+                                st.auto_dahai_drag = bool(req["auto_dahai_drag"])
+                            if "ai_randomize_choice" in req:
+                                st.ai_randomize_choice = max(0, min(5, int(req["ai_randomize_choice"])))
+                            if "auto_reply_emoji_rate" in req:
+                                st.auto_reply_emoji_rate = max(0.0, min(1.0, float(req["auto_reply_emoji_rate"])))
                             if "delay_random_lower" in req:
                                 st.delay_random_lower = max(0.0, float(req["delay_random_lower"]))
                             if "delay_random_upper" in req:
                                 st.delay_random_upper = max(st.delay_random_lower, float(req["delay_random_upper"]))
-                            if "auto_dahai_drag" in req:
-                                st.auto_dahai_drag = bool(req["auto_dahai_drag"])
+
+                            # 自动续局
+                            if "auto_join_level" in req:
+                                lv = int(req["auto_join_level"])
+                                if 0 <= lv <= 4:
+                                    st.auto_join_level = lv
+                            if "auto_join_mode" in req and req["auto_join_mode"] in GAME_MODES:
+                                st.auto_join_mode = str(req["auto_join_mode"])
+
                             st.save_json()
+                            if need_bot_reload:
+                                bm.set_bot_update()
+                            self._send_json({
+                                "ok": True,
+                                "need_restart_mitm": need_restart_mitm,
+                                "reloading_bot": need_bot_reload,
+                                "state": build_state_snapshot(st, bm),
+                            })
+                            return
+                        elif action == "open_log_folder":
+                            log_dir = utils.sub_folder(Folder.LOG)
+                            if os.name == "nt":
+                                os.startfile(log_dir)  # pylint: disable=no-member
+                            else:
+                                webbrowser.open(f"file://{log_dir}")
                         elif action == "shutdown":
                             stop_event.set()
                         else:
