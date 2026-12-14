@@ -85,18 +85,38 @@ def _install_playwright_stub_if_missing() -> None:
 
 
 def _install_optional_gui_stubs_if_missing() -> None:
-    """在无 mitmproxy / cv2 / PIL / pywinctl 的轻量 CI 中兜底导入。"""
-    for pkg in ("mitmproxy", "mitmproxy.http", "mitmproxy.options", "mitmproxy.tools", "mitmproxy.tools.dump", "mitmproxy.tools.main"):
-        if not _module_available("mitmproxy") and pkg not in sys.modules:
-            m = types.ModuleType(pkg)
-            if pkg == "mitmproxy.http":
-                class _Resp:
-                    @staticmethod
-                    def make(status=200, content=b"", headers=None):
-                        return types.SimpleNamespace(status_code=status, content=content, headers=headers or {})
-                m.Response = _Resp
-                m.HTTPFlow = object
-            sys.modules[pkg] = m
+    """在无 mitmproxy 的轻量 CI 中兜底导入。"""
+    if _module_available("mitmproxy"):
+        return
+    mitm = types.ModuleType("mitmproxy")
+    mitm_http = types.ModuleType("mitmproxy.http")
+    class _Resp:
+        @staticmethod
+        def make(status=200, content=b"", headers=None):
+            return types.SimpleNamespace(status_code=status, content=content, headers=headers or {})
+    mitm_http.Response = _Resp
+    mitm_http.HTTPFlow = object
+
+    mitm_opts = types.ModuleType("mitmproxy.options")
+    mitm_opts.Options = object
+
+    mitm_tools = types.ModuleType("mitmproxy.tools")
+    mitm_dump = types.ModuleType("mitmproxy.tools.dump")
+    mitm_dump.DumpMaster = object
+    mitm_main = types.ModuleType("mitmproxy.tools.main")
+
+    mitm.http = mitm_http
+    mitm.options = mitm_opts
+    mitm.tools = mitm_tools
+    mitm_tools.dump = mitm_dump
+    mitm_tools.main = mitm_main
+
+    sys.modules["mitmproxy"] = mitm
+    sys.modules["mitmproxy.http"] = mitm_http
+    sys.modules["mitmproxy.options"] = mitm_opts
+    sys.modules["mitmproxy.tools"] = mitm_tools
+    sys.modules["mitmproxy.tools.dump"] = mitm_dump
+    sys.modules["mitmproxy.tools.main"] = mitm_main
 
 
 _install_libriichi_stub_if_missing()
