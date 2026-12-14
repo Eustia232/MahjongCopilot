@@ -145,11 +145,13 @@ def sub_run_args() -> dict:
         'check': False,
     }
     if sys.platform == "win32":
-        startup_info = subprocess.STARTUPINFO()
-        startup_info.dwFlags |= subprocess.STARTF_USESHOWWINDOW
-        startup_info.wShowWindow = subprocess.SW_HIDE
+        startup_cls = getattr(subprocess, "STARTUPINFO", None)
+        if startup_cls is not None:
+            startup_info = startup_cls()
+            startup_info.dwFlags |= getattr(subprocess, "STARTF_USESHOWWINDOW", 1)
+            startup_info.wShowWindow = getattr(subprocess, "SW_HIDE", 0)
+            args['startupinfo'] = startup_info
         args['shell'] = True
-        args['startupinfo'] = startup_info
     else:
         args['shell'] = False
     return args

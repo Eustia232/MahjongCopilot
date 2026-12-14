@@ -6,6 +6,7 @@ numpy
 requests
 cryptography
 onnx
+onnxscript
 onnxruntime
 protobuf
 pillow

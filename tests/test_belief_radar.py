@@ -50,6 +50,14 @@ def test_sub_run_args_cross_platform(monkeypatch, platform):
     if platform != "win32":
         # 模拟 POSIX 下 subprocess 不存在 STARTUPINFO
         monkeypatch.delattr(subprocess, "STARTUPINFO", raising=False)
+    elif not hasattr(subprocess, "STARTUPINFO"):
+        # 在 Linux CI 上模拟 Windows 的 STARTUPINFO 属性
+        class _FakeStartupInfo:
+            dwFlags = 0
+            wShowWindow = 0
+        monkeypatch.setattr(subprocess, "STARTUPINFO", _FakeStartupInfo, raising=False)
+        monkeypatch.setattr(subprocess, "STARTF_USESHOWWINDOW", 1, raising=False)
+        monkeypatch.setattr(subprocess, "SW_HIDE", 0, raising=False)
 
     args = utils.sub_run_args()
     assert args["capture_output"] is True
