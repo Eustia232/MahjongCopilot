@@ -6,11 +6,6 @@ options:
   xcodeVersion: "15.0"
   createIntermediateGroups: true
 
-packages:
-  onnxruntime-swift-package-manager:
-    url: https://github.com/microsoft/onnxruntime-swift-package-manager
-    from: "1.20.0"
-
 settings:
   base:
     SWIFT_VERSION: "5.0"
@@ -26,6 +21,47 @@ settings:
     AD_HOC_CODE_SIGNING_ALLOWED: "YES"
 
 targets:
+  # 本地编译微软官方 onnxruntime-objc 静态框架（离线链接 onnxruntime.xcframework）
+  onnxruntime_objc:
+    type: framework
+    platform: iOS
+    deploymentTarget: "15.0"
+    sources:
+      - path: Frameworks/objc_pod/objectivec
+        excludes:
+          - "test/**"
+          - "include/**"
+      - path: Frameworks/objc_pod/objectivec/include
+        headerVisibility: public
+    settings:
+      base:
+        PRODUCT_NAME: onnxruntime_objc
+        PRODUCT_MODULE_NAME: onnxruntime_objc
+        PRODUCT_BUNDLE_IDENTIFIER: com.mahjongcopilot.ios.onnxruntime-objc
+        GENERATE_INFOPLIST_FILE: "YES"
+        MACH_O_TYPE: staticlib
+        DEFINES_MODULE: "YES"
+        CLANG_CXX_LANGUAGE_STANDARD: "c++17"
+        CLANG_ENABLE_OBJC_ARC: "YES"
+        HEADER_SEARCH_PATHS:
+          - "$(inherited)"
+          - "$(SRCROOT)/Frameworks/Headers"
+          - "$(SRCROOT)/Frameworks/onnxruntime.xcframework/ios-arm64/Headers"
+          - "$(SRCROOT)/Frameworks/objc_pod/objectivec"
+          - "$(SRCROOT)/Frameworks/objc_pod/objectivec/include"
+        OTHER_CFLAGS:
+          - "$(inherited)"
+          - "-Wno-error"
+        OTHER_CPLUSPLUSFLAGS:
+          - "$(inherited)"
+          - "-Wno-error"
+        CODE_SIGNING_ALLOWED: "NO"
+        CODE_SIGNING_REQUIRED: "NO"
+        CODE_SIGN_IDENTITY: ""
+    dependencies:
+      - framework: Frameworks/onnxruntime.xcframework
+        embed: false
+
   MahjongCopilot:
     type: application
     platform: iOS
@@ -49,12 +85,15 @@ targets:
         CURRENT_PROJECT_VERSION: "1"
         GENERATE_INFOPLIST_FILE: "NO"
         # 链接 Rust C-ABI 静态库与 modulemap 头文件目录
+        SWIFT_OBJC_BRIDGING_HEADER: "Frameworks/objc_pod/objectivec/include/onnxruntime.h"
         SWIFT_INCLUDE_PATHS:
           - "$(inherited)"
           - "$(SRCROOT)/rust-ios/include"
         HEADER_SEARCH_PATHS:
           - "$(inherited)"
           - "$(SRCROOT)/rust-ios/include"
+          - "$(SRCROOT)/Frameworks/Headers"
+          - "$(SRCROOT)/Frameworks/objc_pod/objectivec/include"
         LIBRARY_SEARCH_PATHS:
           - "$(inherited)"
           - "$(SRCROOT)/rust-ios/target/aarch64-apple-ios/release"
@@ -66,8 +105,14 @@ targets:
         CODE_SIGNING_REQUIRED: "NO"
         CODE_SIGN_IDENTITY: ""
     dependencies:
-      - package: onnxruntime-swift-package-manager
-        product: onnxruntime
+      - target: onnxruntime_objc
+        embed: false
+      - framework: Frameworks/onnxruntime.xcframework
+        embed: false
+      - sdk: Accelerate.framework
+      - sdk: CoreML.framework
+      - sdk: Foundation.framework
+      - sdk: WebKit.framework
 
 schemes:
   MahjongCopilot:

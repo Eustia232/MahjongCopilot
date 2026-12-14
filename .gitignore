@@ -44,3 +44,5 @@ mobile/ios/Payload/
 mobile/ios/*.xcodeproj/
 *.ipa
 
+mobile/ios/Frameworks/
+
