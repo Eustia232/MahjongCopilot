@@ -78,13 +78,15 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Setup Rust >= 1.85 with aarch64-linux-android target
-        uses: dtolnay/rust-toolchain@1.85.0
+      - name: Setup Rust (>= 1.85) with aarch64-linux-android target
+        uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-linux-android
 
       - name: Install cargo-ndk
-        uses: taiki-e/install-action@cargo-ndk
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-ndk
 
       - name: Run host Rust unit tests (rust-encoder)
         working-directory: mobile/android/rust-encoder
