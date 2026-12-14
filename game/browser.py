@@ -12,6 +12,82 @@ from common import utils
 from common.utils import Folder, FPSCounter, list_children
 from common.log_helper import LOGGER
 
+# ---------------------------------------------------------------------------
+# 局内悬浮层双模调色板注册表（集中定义，杜绝魔数与散落色值）
+# ---------------------------------------------------------------------------
+OVERLAY_ACCENT_BY_THEME = {
+    "linear": {"accent": "#6ee7b7", "accent_strong": "#34d399", "border": "rgba(16, 185, 129, 0.72)"},
+    "wa": {"accent": "#fbbf24", "accent_strong": "#f59e0b", "border": "rgba(217, 119, 6, 0.78)"},
+    "native": {"accent": "#93c5fd", "accent_strong": "#60a5fa", "border": "rgba(59, 130, 246, 0.78)"},
+}
+
+OVERLAY_DARK_SURFACE = {
+    "bg": "rgba(11, 14, 20, 0.78)",
+    "title": "#94a3b8",
+    "opt_primary": "#ffffff",
+    "opt_secondary": "#cbd5e1",
+    "perc_secondary": "#94a3b8",
+    "danger_bg": "rgba(244, 63, 94, 0.18)",
+    "danger_fg": "#fda4af",
+}
+
+OVERLAY_LIGHT_SURFACE = {
+    "bg": "rgba(248, 250, 252, 0.90)",
+    "title": "#475569",
+    "opt_primary": "#0f172a",
+    "opt_secondary": "#334155",
+    "perc_secondary": "#475569",
+    "danger_bg": "rgba(225, 29, 72, 0.14)",
+    "danger_fg": "#be123c",
+}
+
+OVERLAY_LIGHT_ACCENT_BY_THEME = {
+    "linear": {"accent": "#047857", "accent_strong": "#059669", "border": "rgba(5, 150, 105, 0.75)"},
+    "wa": {"accent": "#b45309", "accent_strong": "#d97706", "border": "rgba(180, 83, 9, 0.75)"},
+    "native": {"accent": "#1d4ed8", "accent_strong": "#2563eb", "border": "rgba(37, 99, 235, 0.75)"},
+}
+
+
+def _resolve_overlay_palette(theme_cfg: dict | None) -> dict:
+    """根据 theme_cfg 解析悬浮层双模配色（默认半透明暗黑毛玻璃 + 皮肤强调色）。
+    同时兼容 (theme/color_mode/follow_theme) 与 Settings 风格别名 (ui_theme/ui_color_mode/overlay_follow_theme)。
+    """
+    cfg = theme_cfg if isinstance(theme_cfg, dict) else {}
+    theme = str(cfg.get("theme") or cfg.get("ui_theme") or "linear")
+    if theme not in OVERLAY_ACCENT_BY_THEME:
+        theme = "linear"
+    follow_raw = cfg["follow_theme"] if "follow_theme" in cfg else cfg.get("overlay_follow_theme", False)
+    follow = bool(follow_raw)
+    mode = str(cfg.get("color_mode") or cfg.get("ui_color_mode") or "dark")
+
+    use_light = follow and (mode == "light")
+    surface = OVERLAY_LIGHT_SURFACE if use_light else OVERLAY_DARK_SURFACE
+    accent = (OVERLAY_LIGHT_ACCENT_BY_THEME if use_light else OVERLAY_ACCENT_BY_THEME)[theme]
+    return {**surface, **accent}
+
+
+def _format_danger_line(danger_tiles: list | None) -> str:
+    """将高危牌列表格式化为精简单行警示，如 '⚠ 4s 20% · 1s 14%'。"""
+    if not danger_tiles:
+        return ""
+    parts = []
+    for item in danger_tiles[:3]:
+        if isinstance(item, dict):
+            tile = item.get("tile")
+            prob = item.get("prob")
+        elif isinstance(item, (tuple, list)) and len(item) >= 2:
+            tile, prob = item[0], item[1]
+        else:
+            continue
+        if tile is None or prob is None:
+            continue
+        try:
+            pct = int(round(float(prob) * 100.0))
+        except (TypeError, ValueError):
+            continue
+        parts.append(f"{tile} {pct}%")
+    return ("⚠ " + " · ".join(parts)) if parts else ""
+
 class GameBrowser:
     """ Wrapper for Playwright browser controlling maj-soul operations
     Browser runs in a thread, and actions are queued to be processed by the thread"""
@@ -41,6 +117,7 @@ class GameBrowser:
         self._canvas_id = None              # for overlay
         self._last_botleft_text = None
         self._last_guide = None
+        self._last_guide_clear_height = 0
 
     def __del__(self):
         self.stop()
@@ -280,15 +357,30 @@ class GameBrowser:
         """ Queue action: Stop showing the overlay"""
         self._action_queue.put(self._action_stop_overlay)
 
-    def overlay_update_guidance(self, guide_str:str, option_subtitle:str, options:list):
-        """ Queue action: update text area
+    def overlay_update_guidance(
+        self,
+        guide_str: str,
+        option_subtitle: str,
+        options: list,
+        danger_tiles: list = None,
+        theme_cfg: dict = None,
+    ):
+        """ Queue action: update text area（向后兼容旧 3 参数调用，新增高危牌警示与双模主题）
         params:
             guide_str(str): AI guide str (recommendation action)
             option_subtitle(str): subtitle for options (display before option list)
-            options(list): list of (str, float), indicating action/tile with its probability """
-        if self._last_guide == (guide_str, option_subtitle, options):  # skip if same guide
+            options(list): list of (str, float), indicating action/tile with its probability
+            danger_tiles(list|None): 高危牌列表 [{"tile": "4s", "prob": 0.198}, ...]
+            theme_cfg(dict|None): {"theme": "linear"|"wa"|"native", "color_mode": "dark"|"light"|"auto", "follow_theme": bool}
+        """
+        danger_line = _format_danger_line(danger_tiles)
+        palette = _resolve_overlay_palette(theme_cfg)
+        cache_key = (guide_str, option_subtitle, tuple(options or ()), danger_line, tuple(sorted(palette.items())))
+        if self._last_guide == cache_key:  # skip if same guide
             return
-        self._action_queue.put(lambda: self._action_overlay_update_guide(guide_str, option_subtitle, options))
+        self._action_queue.put(
+            lambda: self._action_overlay_update_guide(guide_str, option_subtitle, options, danger_tiles, theme_cfg)
+        )
 
     def overlay_clear_guidance(self):
         """ Queue action: clear overlay text area"""
@@ -411,7 +503,14 @@ class GameBrowser:
         box_left = int(self.width * 0.14)  # Distance from the left
         return (font_size, line_space, min_box_width, initial_box_height, box_top, box_left)
 
-    def _action_overlay_update_guide(self, line1: str, option_title: str, options: list[tuple[str, float]]):
+    def _action_overlay_update_guide(
+        self,
+        line1: str,
+        option_title: str,
+        options: list[tuple[str, float]],
+        danger_tiles: list = None,
+        theme_cfg: dict = None,
+    ):
         if not self.is_overlay_working():
             return
 
@@ -422,9 +521,17 @@ class GameBrowser:
         else:
             options_data = []
 
+        danger_line = _format_danger_line(danger_tiles)
+        palette = _resolve_overlay_palette(theme_cfg)
+        extra_danger_height = (font_size + line_space * 2) if danger_line else 0
+        dynamic_box_height = initial_box_height + extra_danger_height
+        clear_height = max(initial_box_height, dynamic_box_height, int(self._last_guide_clear_height or 0))
+
         js_line1 = json.dumps(line1, ensure_ascii=False)
         js_title = json.dumps(option_title, ensure_ascii=False)
         js_opts = json.dumps(options_data, ensure_ascii=False)
+        js_danger = json.dumps(danger_line, ensure_ascii=False)
+        js_palette = json.dumps(palette, ensure_ascii=False)
 
         js_code = f"""
         (() => {{
@@ -436,15 +543,22 @@ class GameBrowser:
             const line1 = {js_line1};
             const optTitle = {js_title};
             const options = {js_opts};
+            const dangerLine = {js_danger};
+            const pal = {js_palette};
 
             ctx.font = "bold {font_size * 2}px 'Microsoft YaHei', Arial, sans-serif";
             const firstLineMetrics = ctx.measureText(line1);
             let box_width = Math.max(firstLineMetrics.width + {font_size} * 2.4, {min_box_width});
-            let box_height = {initial_box_height};
+            if (dangerLine) {{
+                ctx.font = "bold {int(font_size * 0.92)}px 'Microsoft YaHei', Arial, sans-serif";
+                const dangerMetrics = ctx.measureText(dangerLine);
+                box_width = Math.max(box_width, dangerMetrics.width + {font_size} * 2.6);
+            }}
+            let box_height = {dynamic_box_height};
 
-            ctx.clearRect({box_left} - 8, {box_top} - 8, {self.width} - {box_left} + 16, {initial_box_height} + 16);
-            ctx.fillStyle = "rgba(11, 14, 20, 0.78)";
-            ctx.strokeStyle = "rgba(16, 185, 129, 0.72)";
+            ctx.clearRect({box_left} - 8, {box_top} - 8, {self.width} - {box_left} + 16, {clear_height} + 16);
+            ctx.fillStyle = pal.bg;
+            ctx.strokeStyle = pal.border;
             ctx.lineWidth = 2;
             ctx.beginPath();
             if (ctx.roundRect) {{
@@ -455,33 +569,52 @@ class GameBrowser:
             ctx.fill();
             ctx.stroke();
 
-            ctx.fillStyle = "#6ee7b7";
+            ctx.font = "bold {font_size * 2}px 'Microsoft YaHei', Arial, sans-serif";
+            ctx.fillStyle = pal.accent;
             ctx.textBaseline = "top";
             ctx.fillText(line1, {box_left} + {font_size}, {box_top} + {line_space} * 2);
 
             let yPos = {box_top} + {font_size * 2} + {line_space} * 4;
             ctx.font = "{font_size}px 'Microsoft YaHei', Arial, sans-serif";
-            ctx.fillStyle = "#94a3b8";
+            ctx.fillStyle = pal.title;
             ctx.fillText(optTitle, {box_left} + {font_size} * 1.4, yPos);
             yPos += {font_size} + {line_space};
 
             options.forEach((option, idx) => {{
                 const [text, perc] = option;
-                ctx.fillStyle = idx === 0 ? "#ffffff" : "#cbd5e1";
+                ctx.fillStyle = idx === 0 ? pal.opt_primary : pal.opt_secondary;
                 ctx.fillText(text, {box_left} + {font_size} * 1.4, yPos);
-                ctx.fillStyle = idx === 0 ? "#34d399" : "#94a3b8";
+                ctx.fillStyle = idx === 0 ? pal.accent_strong : pal.perc_secondary;
                 ctx.fillText(perc, {box_left} + {font_size} * 11, yPos);
                 yPos += {font_size} + {line_space};
             }});
+
+            if (dangerLine) {{
+                const barTop = {box_top} + {initial_box_height} - {line_space};
+                const barH = {font_size} + {line_space};
+                ctx.fillStyle = pal.danger_bg;
+                ctx.beginPath();
+                if (ctx.roundRect) {{
+                    ctx.roundRect({box_left} + {font_size} * 0.8, barTop, box_width - {font_size} * 1.6, barH, 8);
+                }} else {{
+                    ctx.rect({box_left} + {font_size} * 0.8, barTop, box_width - {font_size} * 1.6, barH);
+                }}
+                ctx.fill();
+                ctx.font = "bold {int(font_size * 0.92)}px 'Microsoft YaHei', Arial, sans-serif";
+                ctx.fillStyle = pal.danger_fg;
+                ctx.fillText(dangerLine, {box_left} + {font_size} * 1.3, barTop + {int(line_space * 0.45)});
+            }}
         }})();"""
         self.page.evaluate(js_code)
-        self._last_guide = (line1, option_title, options)
+        self._last_guide_clear_height = dynamic_box_height
+        self._last_guide = (line1, option_title, tuple(options or ()), danger_line, tuple(sorted(palette.items())))
 
     def _action_overlay_clear_guide(self):
-        """ delete text and the background box"""
+        """ delete text and the background box（按历史最大高度彻底清除，杜绝高危警示行残影）"""
         if self.is_overlay_working() is False:
             return
         font_size, line_space, min_box_width, initial_box_height, box_top, box_left = self._overlay_text_params()
+        clear_height = max(initial_box_height, int(self._last_guide_clear_height or 0))
 
         js_code = f"""(() => {{
             const canvas = document.getElementById('{self._canvas_id}');
@@ -489,10 +622,11 @@ class GameBrowser:
                 return;
             }}
             const ctx = canvas.getContext('2d');
-            ctx.clearRect({box_left} - 8, {box_top} - 8, {self.width} - {box_left} + 16, {initial_box_height} + 16);
+            ctx.clearRect({box_left} - 8, {box_top} - 8, {self.width} - {box_left} + 16, {clear_height} + 16);
         }})();"""
         self.page.evaluate(js_code)
         self._last_guide = None
+        self._last_guide_clear_height = 0
 
     def _action_overlay_update_botleft(self, text:str=None):
         if self.is_overlay_working() is False:

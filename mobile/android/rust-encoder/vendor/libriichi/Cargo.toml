@@ -1,0 +1,43 @@
+[package]
+name = "libriichi"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+license = "AGPL-3.0-or-later"
+description = "Trimmed self-contained libriichi vendor crate for MahjongCopilot Android JNI encoder (AGPL-3.0-or-later / GPL-3.0)"
+
+[lib]
+name = "riichi"
+crate-type = ["rlib"]
+
+[dependencies]
+anyhow = "1"
+getrandom = "0.3"
+log = "0.4"
+serde_json = "1"
+boomphf = "0.6"
+byteorder = "1"
+rayon = "1"
+ndarray = "0.16"
+serde_with = "3"
+rand = "0.9"
+rand_chacha = "0.9"
+flate2 = "1"
+sha3 = "0.10"
+glob = "0.3"
+derivative = "2"
+ahash = "0.8"
+parking_lot = "0.12"
+crossbeam = "0.8"
+# 无 pymod feature 时使用空实现属性宏，彻底切断对 Python/PyO3 的依赖
+pyo3-stub = { path = "pyo3-stub" }
+indicatif = { version = "0.17", features = ["rayon"] }
+tinyvec = { version = "1", features = ["alloc", "serde", "rustc_1_57"] }
+serde = { version = "1", features = ["derive"] }
+derive_more = { version = "2", features = ["add", "add_assign", "sum"] }
+
+# 明确清空默认 feature：杜绝交叉编译 arm64-v8a 时拉取 pymod (Python 探测) 或 C mimalloc
+[features]
+default = []
+native_arena = []
+sp_reproduce_cpp_ver = []

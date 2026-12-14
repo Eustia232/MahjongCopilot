@@ -1,0 +1,1294 @@
+{
+  ".lq.FastTest.authGame": {
+    "requestType": "ReqAuthGame",
+    "responseType": "ResAuthGame"
+  },
+  ".lq.FastTest.authObserve": {
+    "requestType": "ReqAuthObserve",
+    "responseType": "ResCommon"
+  },
+  ".lq.FastTest.broadcastInGame": {
+    "requestType": "ReqBroadcastInGame",
+    "responseType": "ResCommon"
+  },
+  ".lq.FastTest.checkNetworkDelay": {
+    "requestType": "ReqCommon",
+    "responseType": "ResCommon"
+  },
+  ".lq.FastTest.clearLeaving": {
+    "requestType": "ReqCommon",
+    "responseType": "ResCommon"
+  },
+  ".lq.FastTest.confirmNewRound": {
+    "requestType": "ReqCommon",
+    "responseType": "ResCommon"
+  },
+  ".lq.FastTest.enterGame": {
+    "requestType": "ReqCommon",
+    "responseType": "ResEnterGame"
+  },
+  ".lq.FastTest.fetchGamePlayerState": {
+    "requestType": "ReqCommon",
+    "responseType": "ResGamePlayerState"
+  },
+  ".lq.FastTest.finishSyncGame": {
+    "requestType": "ReqCommon",
+    "responseType": "ResCommon"
+  },
+  ".lq.FastTest.inputChiPengGang": {
+    "requestType": "ReqChiPengGang",
+    "responseType": "ResCommon"
+  },
+  ".lq.FastTest.inputGameGMCommand": {
+    "requestType": "ReqGMCommandInGaming",
+    "responseType": "ResCommon"
+  },
+  ".lq.FastTest.inputOperation": {
+    "requestType": "ReqSelfOperation",
+    "responseType": "ResCommon"
+  },
+  ".lq.FastTest.startObserve": {
+    "requestType": "ReqCommon",
+    "responseType": "ResStartObserve"
+  },
+  ".lq.FastTest.stopObserve": {
+    "requestType": "ReqCommon",
+    "responseType": "ResCommon"
+  },
+  ".lq.FastTest.syncGame": {
+    "requestType": "ReqSyncGame",
+    "responseType": "ResSyncGame"
+  },
+  ".lq.FastTest.terminateGame": {
+    "requestType": "ReqCommon",
+    "responseType": "ResCommon"
+  },
+  ".lq.FastTest.voteGameEnd": {
+    "requestType": "ReqVoteGameEnd",
+    "responseType": "ResGameEndVote"
+  },
+  ".lq.Lobby.addCollectedGameRecord": {
+    "requestType": "ReqAddCollectedGameRecord",
+    "responseType": "ResAddCollectedGameRecord"
+  },
+  ".lq.Lobby.addFinishedEnding": {
+    "requestType": "ReqFinishedEnding",
+    "responseType": "ResCommon"
+  },
+  ".lq.Lobby.applyFriend": {
+    "requestType": "ReqApplyFriend",
+    "responseType": "ResCommon"
+  },
+  ".lq.Lobby.bindAccount": {
+    "requestType": "ReqBindAccount",
+    "responseType": "ResCommon"
+  },
+  ".lq.Lobby.bindEmail": {
+    "requestType": "ReqBindEmail",
+    "responseType": "ResCommon"
+  },
+  ".lq.Lobby.bindOauth2": {
+    "requestType": "ReqBindOauth2",
+    "responseType": "ResCommon"
+  },
+  ".lq.Lobby.bindPhoneNumber": {
+    "requestType": "ReqBindPhoneNumber",
+    "responseType": "ResCommon"
+  },
+  ".lq.Lobby.buyArenaTicket": {
+    "requestType": "ReqBuyArenaTicket",
+    "responseType": "ResCommon"
+  },
+  ".lq.Lobby.buyFromChestShop": {
+    "requestType": "ReqBuyFromChestShop",
+    "responseType": "ResBuyFromChestShop"
+  },
+  ".lq.Lobby.buyFromShop": {
+    "requestType": "ReqBuyFromShop",
+    "responseType": "ResBuyFromShop"
+  },
+  ".lq.Lobby.buyFromZHP": {
+    "requestType": "ReqBuyFromZHP",
+    "responseType": "ResCommon"
+  },
+  ".lq.Lobby.buyInABMatch": {
+    "requestType": "ReqBuyInABMatch",
+    "responseType": "ResCommon"
+  },
+  ".lq.Lobby.buyShiLian": {
+    "requestType": "ReqBuyShiLian",
+    "responseType": "ResCommon"
+  },
+  ".lq.Lobby.cancelDeleteAccount": {
+    "requestType": "ReqCommon",
+    "responseType": "ResCommon"
+  },
+  ".lq.Lobby.cancelGooglePlayOrder": {
+    "requestType": "ReqCancelGooglePlayOrder",
+    "responseType": "ResCommon"
+  },
+  ".lq.Lobby.cancelMatch": {
+    "requestType": "ReqCancelMatchQueue",
+    "responseType": "ResCommon"
+  },
+  ".lq.Lobby.cancelQueue": {
+    "requestType": "ReqCommon",
+    "responseType": "ResCommon"
+  },
+  ".lq.Lobby.cancelUnifiedMatch": {
+    "requestType": "ReqCancelUnifiedMatch",
+    "responseType": "ResCommon"
+  },
+  ".lq.Lobby.changeAvatar": {
+    "requestType": "ReqChangeAvatar",
+    "responseType": "ResCommon"
+  },
+  ".lq.Lobby.changeCharacterSkin": {
+    "requestType": "ReqChangeCharacterSkin",
+    "responseType": "ResCommon"
+  },
+  ".lq.Lobby.changeCharacterView": {
+    "requestType": "ReqChangeCharacterView",
+    "responseType": "ResCommon"
+  },
+  ".lq.Lobby.changeCollectedGameRecordRemarks": {
+    "requestType": "ReqChangeCollectedGameRecordRemarks",
+    "responseType": "ResChangeCollectedGameRecordRemarks"
+  },
+  ".lq.Lobby.changeCommonView": {
+    "requestType": "ReqChangeCommonView",
+    "responseType": "ResCommon"
+  },
+  ".lq.Lobby.changeMainCharacter": {
+    "requestType": "ReqChangeMainCharacter",
+    "responseType": "ResCommon"
+  },
+  ".lq.Lobby.checkPrivacy": {
+    "requestType": "ReqCheckPrivacy",
+    "responseType": "ResCommon"
+  },
+  ".lq.Lobby.clientMessage": {
+    "requestType": "ReqClientMessage",
+    "responseType": "ResCommon"
+  },
+  ".lq.Lobby.combiningRecycleCraft": {
+    "requestType": "ReqCombiningRecycleCraft",
+    "responseType": "ResCombiningRecycleCraft"
+  },
+  ".lq.Lobby.completeActivityFlipTask": {
+    "requestType": "ReqCompleteActivityTask",
+    "responseType": "ResCommon"
+  },
+  ".lq.Lobby.completeActivityTask": {
+    "requestType": "ReqCompleteActivityTask",
+    "responseType": "ResCommon"
+  },
+  ".lq.Lobby.completePeriodActivityTask": {
+    "requestType": "ReqCompleteActivityTask",
+    "responseType": "ResCommon"
+  },
+  ".lq.Lobby.completePeriodActivityTaskBatch": {
+    "requestType": "ReqCompletePeriodActivityTaskBatch",
+    "responseType": "ResCommon"
+  },
+  ".lq.Lobby.completeRandomActivityTask": {
+    "requestType": "ReqCompleteActivityTask",
+    "responseType": "ResCommon"
+  },
+  ".lq.Lobby.completeSegmentTaskReward": {
+    "requestType": "ReqCompleteSegmentTaskReward",
+    "responseType": "ResCompleteSegmentTaskReward"
+  },
+  ".lq.Lobby.completeVillageTask": {
+    "requestType": "ReqCompleteVillageTask",
+    "responseType": "ResCompleteVillageTask"
+  },
+  ".lq.Lobby.composeShard": {
+    "requestType": "ReqComposeShard",
+    "responseType": "ResCommon"
+  },
+  ".lq.Lobby.createAlipayAppOrder": {
+    "requestType": "ReqCreateAlipayAppOrder",
+    "responseType": "ResCreateAlipayAppOrder"
+  },
+  ".lq.Lobby.createAlipayOrder": {
+    "requestType": "ReqCreateAlipayOrder",
+    "responseType": "ResCreateAlipayOrder"
+  },
+  ".lq.Lobby.createAlipayScanOrder": {
+    "requestType": "ReqCreateAlipayScanOrder",
+    "responseType": "ResCreateAlipayScanOrder"
+  },
+  ".lq.Lobby.createBillingOrder": {
+    "requestType": "ReqCreateBillingOrder",
+    "responseType": "ResCreateBillingOrder"
+  },
+  ".lq.Lobby.createDMMOrder": {
+    "requestType": "ReqCreateDMMOrder",
+    "responseType": "ResCreateDmmOrder"
+  },
+  ".lq.Lobby.createENAlipayOrder": {
+    "requestType": "ReqCreateENAlipayOrder",
+    "responseType": "ResCreateENAlipayOrder"
+  },
+  ".lq.Lobby.createENJCBOrder": {
+    "requestType": "ReqCreateENJCBOrder",
+    "responseType": "ResCreateENJCBOrder"
+  },
+  ".lq.Lobby.createENMasterCardOrder": {
+    "requestType": "ReqCreateENMasterCardOrder",
+    "responseType": "ResCreateENMasterCardOrder"
+  },
+  ".lq.Lobby.createENPaypalOrder": {
+    "requestType": "ReqCreateENPaypalOrder",
+    "responseType": "ResCreateENPaypalOrder"
+  },
+  ".lq.Lobby.createENVisaOrder": {
+    "requestType": "ReqCreateENVisaOrder",
+    "responseType": "ResCreateENVisaOrder"
+  },
+  ".lq.Lobby.createEmailVerifyCode": {
+    "requestType": "ReqCreateEmailVerifyCode",
+    "responseType": "ResCommon"
+  },
+  ".lq.Lobby.createGameObserveAuth": {
+    "requestType": "ReqCreateGameObserveAuth",
+    "responseType": "ResCreateGameObserveAuth"
+  },
+  ".lq.Lobby.createIAPOrder": {
+    "requestType": "ReqCreateIAPOrder",
+    "responseType": "ResCreateIAPOrder"
+  },
+  ".lq.Lobby.createJPAuOrder": {
+    "requestType": "ReqCreateJPAuOrder",
+    "responseType": "ResCreateJPAuOrder"
+  },
+  ".lq.Lobby.createJPCreditCardOrder": {
+    "requestType": "ReqCreateJPCreditCardOrder",
+    "responseType": "ResCreateJPCreditCardOrder"
+  },
+  ".lq.Lobby.createJPDocomoOrder": {
+    "requestType": "ReqCreateJPDocomoOrder",
+    "responseType": "ResCreateJPDocomoOrder"
+  },
+  ".lq.Lobby.createJPGMOOrder": {
+    "requestType": "ReqCreateJPGMOOrder",
+    "responseType": "ResCreateJPGMOOrder"
+  },
+  ".lq.Lobby.createJPPayPayOrder": {
+    "requestType": "ReqCreateJPPayPayOrder",
+    "responseType": "ResCreateJPPayPayOrder"
+  },
+  ".lq.Lobby.createJPPaypalOrder": {
+    "requestType": "ReqCreateJPPaypalOrder",
+    "responseType": "ResCreateJPPaypalOrder"
+  },
+  ".lq.Lobby.createJPSoftbankOrder": {
+    "requestType": "ReqCreateJPSoftbankOrder",
+    "responseType": "ResCreateJPSoftbankOrder"
+  },
+  ".lq.Lobby.createJPWebMoneyOrder": {
+    "requestType": "ReqCreateJPWebMoneyOrder",
+    "responseType": "ResCreateJPWebMoneyOrder"
+  },
+  ".lq.Lobby.createKRAlipayOrder": {
+    "requestType": "ReqCreateKRAlipayOrder",
+    "responseType": "ResCreateKRAlipayOrder"
+  },
+  ".lq.Lobby.createKRJCBOrder": {
+    "requestType": "ReqCreateKRJCBOrder",
+    "responseType": "ResCreateKRJCBOrder"
+  },
+  ".lq.Lobby.createKRMasterCardOrder": {
+    "requestType": "ReqCreateKRMasterCardOrder",
+    "responseType": "ResCreateKRMasterCardOrder"
+  },
+  ".lq.Lobby.createKRPaypalOrder": {
+    "requestType": "ReqCreateKRPaypalOrder",
+    "responseType": "ResCreateKRPaypalOrder"
+  },
+  ".lq.Lobby.createKRVisaOrder": {
+    "requestType": "ReqCreateKRVisaOrder",
+    "responseType": "ResCreateKRVisaOrder"
+  },
+  ".lq.Lobby.createMyCardAndroidOrder": {
+    "requestType": "ReqCreateMyCardOrder",
+    "responseType": "ResCreateMyCardOrder"
+  },
+  ".lq.Lobby.createMyCardWebOrder": {
+    "requestType": "ReqCreateMyCardOrder",
+    "responseType": "ResCreateMyCardOrder"
+  },
+  ".lq.Lobby.createNickname": {
+    "requestType": "ReqCreateNickname",
+    "responseType": "ResCommon"
+  },
+  ".lq.Lobby.createPaypalOrder": {
+    "requestType": "ReqCreatePaypalOrder",
+    "responseType": "ResCreatePaypalOrder"
+  },
+  ".lq.Lobby.createPhoneLoginBind": {
+    "requestType": "ReqCreatePhoneLoginBind",
+    "responseType": "ResCommon"
+  },
+  ".lq.Lobby.createPhoneVerifyCode": {
+    "requestType": "ReqCreatePhoneVerifyCode",
+    "responseType": "ResCommon"
+  },
+  ".lq.Lobby.createRoom": {
+    "requestType": "ReqCreateRoom",
+    "responseType": "ResCreateRoom"
+  },
+  ".lq.Lobby.createSteamOrder": {
+    "requestType": "ReqCreateSteamOrder",
+    "responseType": "ResCreateSteamOrder"
+  },
+  ".lq.Lobby.createWechatAppOrder": {
+    "requestType": "ReqCreateWechatAppOrder",
+    "responseType": "ResCreateWechatAppOrder"
+  },
+  ".lq.Lobby.createWechatNativeOrder": {
+    "requestType": "ReqCreateWechatNativeOrder",
+    "responseType": "ResCreateWechatNativeOrder"
+  },
+  ".lq.Lobby.createXsollaOrder": {
+    "requestType": "ReqCreateXsollaOrder",
+    "responseType": "ResCreateXsollaOrder"
+  },
+  ".lq.Lobby.createYostarSDKOrder": {
+    "requestType": "ReqCreateYostarOrder",
+    "responseType": "ResCreateYostarOrder"
+  },
+  ".lq.Lobby.deleteAccount": {
+    "requestType": "ReqCommon",
+    "responseType": "ResDeleteAccount"
+  },
+  ".lq.Lobby.deleteComment": {
+    "requestType": "ReqDeleteComment",
+    "responseType": "ResCommon"
+  },
+  ".lq.Lobby.deleteMail": {
+    "requestType": "ReqDeleteMail",
+    "responseType": "ResCommon"
+  },
+  ".lq.Lobby.deliverAA32Order": {
+    "requestType": "ReqDeliverAA32Order",
+    "responseType": "ResCommon"
+  },
+  ".lq.Lobby.digMine": {
+    "requestType": "ReqDigMine",
+    "responseType": "ResDigMine"
+  },
+  ".lq.Lobby.dmmPreLogin": {
+    "requestType": "ReqDMMPreLogin",
+    "responseType": "ResDMMPreLogin"
+  },
+  ".lq.Lobby.doActivitySignIn": {
+    "requestType": "ReqDoActivitySignIn",
+    "responseType": "ResDoActivitySignIn"
+  },
+  ".lq.Lobby.doDailySignIn": {
+    "requestType": "ReqCommon",
+    "responseType": "ResCommon"
+  },
+  ".lq.Lobby.dressingStatus": {
+    "requestType": "ReqRoomDressing",
+    "responseType": "ResCommon"
+  },
+  ".lq.Lobby.emailLogin": {
+    "requestType": "ReqEmailLogin",
+    "responseType": "ResLogin"
+  },
+  ".lq.Lobby.enterArena": {
+    "requestType": "ReqEnterArena",
+    "responseType": "ResCommon"
+  },
+  ".lq.Lobby.enterCustomizedContest": {
+    "requestType": "ReqEnterCustomizedContest",
+    "responseType": "ResEnterCustomizedContest"
+  },
+  ".lq.Lobby.exchangeActivityItem": {
+    "requestType": "ReqExchangeActivityItem",
+    "responseType": "ResExchangeActivityItem"
+  },
+  ".lq.Lobby.exchangeChestStone": {
+    "requestType": "ReqExchangeCurrency",
+    "responseType": "ResCommon"
+  },
+  ".lq.Lobby.exchangeCurrency": {
+    "requestType": "ReqExchangeCurrency",
+    "responseType": "ResCommon"
+  },
+  ".lq.Lobby.exchangeDiamond": {
+    "requestType": "ReqExchangeCurrency",
+    "responseType": "ResCommon"
+  },
+  ".lq.Lobby.feedActivityFeed": {
+    "requestType": "ReqFeedActivityFeed",
+    "responseType": "ResFeedActivityFeed"
+  },
+  ".lq.Lobby.fetchABMatchInfo": {
+    "requestType": "ReqCommon",
+    "responseType": "ResFetchABMatch"
+  },
+  ".lq.Lobby.fetchAccountActivityData": {
+    "requestType": "ReqCommon",
+    "responseType": "ResAccountActivityData"
+  },
+  ".lq.Lobby.fetchAccountChallengeRankInfo": {
+    "requestType": "ReqAccountInfo",
+    "responseType": "ResAccountChallengeRankInfo"
+  },
+  ".lq.Lobby.fetchAccountCharacterInfo": {
+    "requestType": "ReqCommon",
+    "responseType": "ResAccountCharacterInfo"
+  },
+  ".lq.Lobby.fetchAccountInfo": {
+    "requestType": "ReqAccountInfo",
+    "responseType": "ResAccountInfo"
+  },
+  ".lq.Lobby.fetchAccountSettings": {
+    "requestType": "ReqCommon",
+    "responseType": "ResAccountSettings"
+  },
+  ".lq.Lobby.fetchAccountState": {
+    "requestType": "ReqAccountList",
+    "responseType": "ResAccountStates"
+  },
+  ".lq.Lobby.fetchAccountStatisticInfo": {
+    "requestType": "ReqAccountStatisticInfo",
+    "responseType": "ResAccountStatisticInfo"
+  },
+  ".lq.Lobby.fetchAchievement": {
+    "requestType": "ReqCommon",
+    "responseType": "ResAchievement"
+  },
+  ".lq.Lobby.fetchAchievementRate": {
+    "requestType": "ReqCommon",
+    "responseType": "ResFetchAchievementRate"
+  },
+  ".lq.Lobby.fetchActivityBuff": {
+    "requestType": "ReqCommon",
+    "responseType": "ResActivityBuff"
+  },
+  ".lq.Lobby.fetchActivityFlipInfo": {
+    "requestType": "ReqFetchActivityFlipInfo",
+    "responseType": "ResFetchActivityFlipInfo"
+  },
+  ".lq.Lobby.fetchActivityInterval": {
+    "requestType": "ReqCommon",
+    "responseType": "ResFetchActivityInterval"
+  },
+  ".lq.Lobby.fetchActivityList": {
+    "requestType": "ReqCommon",
+    "responseType": "ResActivityList"
+  },
+  ".lq.Lobby.fetchAllCommonViews": {
+    "requestType": "ReqCommon",
+    "responseType": "ResAllcommonViews"
+  },
+  ".lq.Lobby.fetchAnnouncement": {
+    "requestType": "ReqFetchAnnouncement",
+    "responseType": "ResAnnouncement"
+  },
+  ".lq.Lobby.fetchBagInfo": {
+    "requestType": "ReqCommon",
+    "responseType": "ResBagInfo"
+  },
+  ".lq.Lobby.fetchChallengeInfo": {
+    "requestType": "ReqCommon",
+    "responseType": "ResFetchChallengeInfo"
+  },
+  ".lq.Lobby.fetchChallengeLeaderboard": {
+    "requestType": "ReqChallangeLeaderboard",
+    "responseType": "ResChallengeLeaderboard"
+  },
+  ".lq.Lobby.fetchChallengeSeason": {
+    "requestType": "ReqCommon",
+    "responseType": "ResChallengeSeasonInfo"
+  },
+  ".lq.Lobby.fetchCharacterInfo": {
+    "requestType": "ReqCommon",
+    "responseType": "ResCharacterInfo"
+  },
+  ".lq.Lobby.fetchClientValue": {
+    "requestType": "ReqCommon",
+    "responseType": "ResClientValue"
+  },
+  ".lq.Lobby.fetchCollectedGameRecordList": {
+    "requestType": "ReqCommon",
+    "responseType": "ResCollectedGameRecordList"
+  },
+  ".lq.Lobby.fetchCommentContent": {
+    "requestType": "ReqFetchCommentContent",
+    "responseType": "ResFetchCommentContent"
+  },
+  ".lq.Lobby.fetchCommentList": {
+    "requestType": "ReqFetchCommentList",
+    "responseType": "ResFetchCommentList"
+  },
+  ".lq.Lobby.fetchCommentSetting": {
+    "requestType": "ReqCommon",
+    "responseType": "ResCommentSetting"
+  },
+  ".lq.Lobby.fetchCommonView": {
+    "requestType": "ReqCommon",
+    "responseType": "ResCommonView"
+  },
+  ".lq.Lobby.fetchCommonViews": {
+    "requestType": "ReqCommonViews",
+    "responseType": "ResCommonViews"
+  },
+  ".lq.Lobby.fetchConnectionInfo": {
+    "requestType": "ReqCommon",
+    "responseType": "ResConnectionInfo"
+  },
+  ".lq.Lobby.fetchCurrentMatchInfo": {
+    "requestType": "ReqCurrentMatchInfo",
+    "responseType": "ResCurrentMatchInfo"
+  },
+  ".lq.Lobby.fetchCustomizedContestAuthInfo": {
+    "requestType": "ReqFetchCustomizedContestAuthInfo",
+    "responseType": "ResFetchCustomizedContestAuthInfo"
+  },
+  ".lq.Lobby.fetchCustomizedContestByContestId": {
+    "requestType": "ReqFetchCustomizedContestByContestId",
+    "responseType": "ResFetchCustomizedContestByContestId"
+  },
+  ".lq.Lobby.fetchCustomizedContestExtendInfo": {
+    "requestType": "ReqFetchCustomizedContestExtendInfo",
+    "responseType": "ResFetchCustomizedContestExtendInfo"
+  },
+  ".lq.Lobby.fetchCustomizedContestGameLiveList": {
+    "requestType": "ReqFetchCustomizedContestGameLiveList",
+    "responseType": "ResFetchCustomizedContestGameLiveList"
+  },
+  ".lq.Lobby.fetchCustomizedContestGameRecords": {
+    "requestType": "ReqFetchCustomizedContestGameRecords",
+    "responseType": "ResFetchCustomizedContestGameRecords"
+  },
+  ".lq.Lobby.fetchCustomizedContestList": {
+    "requestType": "ReqFetchCustomizedContestList",
+    "responseType": "ResFetchCustomizedContestList"
+  },
+  ".lq.Lobby.fetchCustomizedContestOnlineInfo": {
+    "requestType": "ReqFetchCustomizedContestOnlineInfo",
+    "responseType": "ResFetchCustomizedContestOnlineInfo"
+  },
+  ".lq.Lobby.fetchDailySignInInfo": {
+    "requestType": "ReqCommon",
+    "responseType": "ResDailySignInInfo"
+  },
+  ".lq.Lobby.fetchDailyTask": {
+    "requestType": "ReqCommon",
+    "responseType": "ResDailyTask"
+  },
+  ".lq.Lobby.fetchFriendApplyList": {
+    "requestType": "ReqCommon",
+    "responseType": "ResFriendApplyList"
+  },
+  ".lq.Lobby.fetchFriendGiftActivityData": {
+    "requestType": "ReqFetchFriendGiftActivityData",
+    "responseType": "ResFetchFriendGiftActivityData"
+  },
+  ".lq.Lobby.fetchFriendList": {
+    "requestType": "ReqCommon",
+    "responseType": "ResFriendList"
+  },
+  ".lq.Lobby.fetchGameLiveInfo": {
+    "requestType": "ReqGameLiveInfo",
+    "responseType": "ResGameLiveInfo"
+  },
+  ".lq.Lobby.fetchGameLiveLeftSegment": {
+    "requestType": "ReqGameLiveLeftSegment",
+    "responseType": "ResGameLiveLeftSegment"
+  },
+  ".lq.Lobby.fetchGameLiveList": {
+    "requestType": "ReqGameLiveList",
+    "responseType": "ResGameLiveList"
+  },
+  ".lq.Lobby.fetchGamePointRank": {
+    "requestType": "ReqGamePointRank",
+    "responseType": "ResGamePointRank"
+  },
+  ".lq.Lobby.fetchGameRecord": {
+    "requestType": "ReqGameRecord",
+    "responseType": "ResGameRecord"
+  },
+  ".lq.Lobby.fetchGameRecordList": {
+    "requestType": "ReqGameRecordList",
+    "responseType": "ResGameRecordList"
+  },
+  ".lq.Lobby.fetchGameRecordsDetail": {
+    "requestType": "ReqGameRecordsDetail",
+    "responseType": "ResGameRecordsDetail"
+  },
+  ".lq.Lobby.fetchIDCardInfo": {
+    "requestType": "ReqCommon",
+    "responseType": "ResIDCardInfo"
+  },
+  ".lq.Lobby.fetchInfo": {
+    "requestType": "ReqCommon",
+    "responseType": "ResFetchInfo"
+  },
+  ".lq.Lobby.fetchJPCommonCreditCardOrder": {
+    "requestType": "ReqFetchJPCommonCreditCardOrder",
+    "responseType": "ResFetchJPCommonCreditCardOrder"
+  },
+  ".lq.Lobby.fetchLastPrivacy": {
+    "requestType": "ReqFetchLastPrivacy",
+    "responseType": "ResFetchLastPrivacy"
+  },
+  ".lq.Lobby.fetchLevelLeaderboard": {
+    "requestType": "ReqLevelLeaderboard",
+    "responseType": "ResLevelLeaderboard"
+  },
+  ".lq.Lobby.fetchMailInfo": {
+    "requestType": "ReqCommon",
+    "responseType": "ResMailInfo"
+  },
+  ".lq.Lobby.fetchMisc": {
+    "requestType": "ReqCommon",
+    "responseType": "ResMisc"
+  },
+  ".lq.Lobby.fetchModNicknameTime": {
+    "requestType": "ReqCommon",
+    "responseType": "ResModNicknameTime"
+  },
+  ".lq.Lobby.fetchMonthTicketInfo": {
+    "requestType": "ReqCommon",
+    "responseType": "ResMonthTicketInfo"
+  },
+  ".lq.Lobby.fetchMultiAccountBrief": {
+    "requestType": "ReqMultiAccountId",
+    "responseType": "ResMultiAccountBrief"
+  },
+  ".lq.Lobby.fetchMutiChallengeLevel": {
+    "requestType": "ReqMutiChallengeLevel",
+    "responseType": "ResMutiChallengeLevel"
+  },
+  ".lq.Lobby.fetchOBToken": {
+    "requestType": "ReqFetchOBToken",
+    "responseType": "ResFetchOBToken"
+  },
+  ".lq.Lobby.fetchOauth2Info": {
+    "requestType": "ReqFetchOauth2",
+    "responseType": "ResFetchOauth2"
+  },
+  ".lq.Lobby.fetchPhoneLoginBind": {
+    "requestType": "ReqCommon",
+    "responseType": "ResFetchPhoneLoginBind"
+  },
+  ".lq.Lobby.fetchPlatformProducts": {
+    "requestType": "ReqPlatformBillingProducts",
+    "responseType": "ResPlatformBillingProducts"
+  },
+  ".lq.Lobby.fetchQueueInfo": {
+    "requestType": "ReqCommon",
+    "responseType": "ResFetchQueueInfo"
+  },
+  ".lq.Lobby.fetchRPGBattleHistory": {
+    "requestType": "ReqFetchRPGBattleHistory",
+    "responseType": "ResFetchRPGBattleHistory"
+  },
+  ".lq.Lobby.fetchRPGBattleHistoryV2": {
+    "requestType": "ReqFetchRPGBattleHistory",
+    "responseType": "ResFetchRPGBattleHistoryV2"
+  },
+  ".lq.Lobby.fetchRankPointLeaderboard": {
+    "requestType": "ReqFetchRankPointLeaderboard",
+    "responseType": "ResFetchRankPointLeaderboard"
+  },
+  ".lq.Lobby.fetchRecentFriend": {
+    "requestType": "ReqCommon",
+    "responseType": "ResFetchrecentFriend"
+  },
+  ".lq.Lobby.fetchRefundOrder": {
+    "requestType": "ReqCommon",
+    "responseType": "ResFetchRefundOrder"
+  },
+  ".lq.Lobby.fetchReviveCoinInfo": {
+    "requestType": "ReqCommon",
+    "responseType": "ResReviveCoinInfo"
+  },
+  ".lq.Lobby.fetchRollingNotice": {
+    "requestType": "ReqCommon",
+    "responseType": "ReqRollingNotice"
+  },
+  ".lq.Lobby.fetchRoom": {
+    "requestType": "ReqCommon",
+    "responseType": "ResSelfRoom"
+  },
+  ".lq.Lobby.fetchSelfGamePointRank": {
+    "requestType": "ReqGamePointRank",
+    "responseType": "ResFetchSelfGamePointRank"
+  },
+  ".lq.Lobby.fetchServerSettings": {
+    "requestType": "ReqCommon",
+    "responseType": "ResServerSettings"
+  },
+  ".lq.Lobby.fetchServerTime": {
+    "requestType": "ReqCommon",
+    "responseType": "ResServerTime"
+  },
+  ".lq.Lobby.fetchShopInfo": {
+    "requestType": "ReqCommon",
+    "responseType": "ResShopInfo"
+  },
+  ".lq.Lobby.fetchShopInterval": {
+    "requestType": "ReqCommon",
+    "responseType": "ResFetchShopInterval"
+  },
+  ".lq.Lobby.fetchSimulationGameRank": {
+    "requestType": "ReqFetchSimulationGameRank",
+    "responseType": "ResFetchSimulationGameRank"
+  },
+  ".lq.Lobby.fetchSimulationGameRecord": {
+    "requestType": "ReqFetchSimulationGameRecord",
+    "responseType": "ResFetchSimulationGameRecord"
+  },
+  ".lq.Lobby.fetchTitleList": {
+    "requestType": "ReqCommon",
+    "responseType": "ResTitleList"
+  },
+  ".lq.Lobby.fetchVipReward": {
+    "requestType": "ReqCommon",
+    "responseType": "ResVipReward"
+  },
+  ".lq.Lobby.fetchVoteActivity": {
+    "requestType": "ReqFetchVoteActivity",
+    "responseType": "ResFetchVoteActivity"
+  },
+  ".lq.Lobby.finishCombiningOrder": {
+    "requestType": "ReqFinishCombiningOrder",
+    "responseType": "ResFinishCombiningOrder"
+  },
+  ".lq.Lobby.followCustomizedContest": {
+    "requestType": "ReqTargetCustomizedContest",
+    "responseType": "ResCommon"
+  },
+  ".lq.Lobby.forceCompleteChallengeTask": {
+    "requestType": "ReqForceCompleteChallengeTask",
+    "responseType": "ResCommon"
+  },
+  ".lq.Lobby.gainAccumulatedPointActivityReward": {
+    "requestType": "ReqGainAccumulatedPointActivityReward",
+    "responseType": "ResCommon"
+  },
+  ".lq.Lobby.gainMultiPointActivityReward": {
+    "requestType": "ReqGainMultiPointActivityReward",
+    "responseType": "ResCommon"
+  },
+  ".lq.Lobby.gainRankPointReward": {
+    "requestType": "ReqGainRankPointReward",
+    "responseType": "ResCommon"
+  },
+  ".lq.Lobby.gainReviveCoin": {
+    "requestType": "ReqCommon",
+    "responseType": "ResCommon"
+  },
+  ".lq.Lobby.gainVipReward": {
+    "requestType": "ReqGainVipReward",
+    "responseType": "ResCommon"
+  },
+  ".lq.Lobby.gameMasterCommand": {
+    "requestType": "ReqGMCommand",
+    "responseType": "ResCommon"
+  },
+  ".lq.Lobby.generateCombiningCraft": {
+    "requestType": "ReqGenerateCombiningCraft",
+    "responseType": "ResGenerateCombiningCraft"
+  },
+  ".lq.Lobby.getFriendVillageData": {
+    "requestType": "ReqGetFriendVillageData",
+    "responseType": "ResGetFriendVillageData"
+  },
+  ".lq.Lobby.goNextShiLian": {
+    "requestType": "ReqCommon",
+    "responseType": "ResCommon"
+  },
+  ".lq.Lobby.handleFriendApply": {
+    "requestType": "ReqHandleFriendApply",
+    "responseType": "ResCommon"
+  },
+  ".lq.Lobby.heatbeat": {
+    "requestType": "ReqHeatBeat",
+    "responseType": "ResCommon"
+  },
+  ".lq.Lobby.joinCustomizedContestChatRoom": {
+    "requestType": "ReqJoinCustomizedContestChatRoom",
+    "responseType": "ResJoinCustomizedContestChatRoom"
+  },
+  ".lq.Lobby.joinRoom": {
+    "requestType": "ReqJoinRoom",
+    "responseType": "ResJoinRoom"
+  },
+  ".lq.Lobby.kickPlayer": {
+    "requestType": "ReqRoomKick",
+    "responseType": "ResCommon"
+  },
+  ".lq.Lobby.leaveComment": {
+    "requestType": "ReqLeaveComment",
+    "responseType": "ResCommon"
+  },
+  ".lq.Lobby.leaveCustomizedContest": {
+    "requestType": "ReqCommon",
+    "responseType": "ResCommon"
+  },
+  ".lq.Lobby.leaveCustomizedContestChatRoom": {
+    "requestType": "ReqCommon",
+    "responseType": "ResCommon"
+  },
+  ".lq.Lobby.leaveRoom": {
+    "requestType": "ReqCommon",
+    "responseType": "ResCommon"
+  },
+  ".lq.Lobby.likeSNS": {
+    "requestType": "ReqLikeSNS",
+    "responseType": "ResLikeSNS"
+  },
+  ".lq.Lobby.logReport": {
+    "requestType": "ReqLogReport",
+    "responseType": "ResCommon"
+  },
+  ".lq.Lobby.login": {
+    "requestType": "ReqLogin",
+    "responseType": "ResLogin"
+  },
+  ".lq.Lobby.loginBeat": {
+    "requestType": "ReqLoginBeat",
+    "responseType": "ResCommon"
+  },
+  ".lq.Lobby.loginSuccess": {
+    "requestType": "ReqCommon",
+    "responseType": "ResCommon"
+  },
+  ".lq.Lobby.logout": {
+    "requestType": "ReqLogout",
+    "responseType": "ResLogout"
+  },
+  ".lq.Lobby.matchGame": {
+    "requestType": "ReqJoinMatchQueue",
+    "responseType": "ResCommon"
+  },
+  ".lq.Lobby.matchShiLian": {
+    "requestType": "ReqCommon",
+    "responseType": "ResCommon"
+  },
+  ".lq.Lobby.modifyBirthday": {
+    "requestType": "ReqModifyBirthday",
+    "responseType": "ResCommon"
+  },
+  ".lq.Lobby.modifyNickname": {
+    "requestType": "ReqModifyNickname",
+    "responseType": "ResCommon"
+  },
+  ".lq.Lobby.modifyPassword": {
+    "requestType": "ReqModifyPassword",
+    "responseType": "ResCommon"
+  },
+  ".lq.Lobby.modifyRoom": {
+    "requestType": "ReqModifyRoom",
+    "responseType": "ResCommon"
+  },
+  ".lq.Lobby.modifySignature": {
+    "requestType": "ReqModifySignature",
+    "responseType": "ResCommon"
+  },
+  ".lq.Lobby.moveCombiningCraft": {
+    "requestType": "ReqMoveCombiningCraft",
+    "responseType": "ResMoveCombiningCraft"
+  },
+  ".lq.Lobby.nextRoundVillage": {
+    "requestType": "ReqNextRoundVillage",
+    "responseType": "ResNextRoundVillage"
+  },
+  ".lq.Lobby.oauth2Auth": {
+    "requestType": "ReqOauth2Auth",
+    "responseType": "ResOauth2Auth"
+  },
+  ".lq.Lobby.oauth2Check": {
+    "requestType": "ReqOauth2Check",
+    "responseType": "ResOauth2Check"
+  },
+  ".lq.Lobby.oauth2Login": {
+    "requestType": "ReqOauth2Login",
+    "responseType": "ResLogin"
+  },
+  ".lq.Lobby.oauth2Signup": {
+    "requestType": "ReqOauth2Signup",
+    "responseType": "ResOauth2Signup"
+  },
+  ".lq.Lobby.openAllRewardItem": {
+    "requestType": "ReqOpenAllRewardItem",
+    "responseType": "ResOpenAllRewardItem"
+  },
+  ".lq.Lobby.openChest": {
+    "requestType": "ReqOpenChest",
+    "responseType": "ResOpenChest"
+  },
+  ".lq.Lobby.openGacha": {
+    "requestType": "ReqOpenGacha",
+    "responseType": "ResOpenGacha"
+  },
+  ".lq.Lobby.openManualItem": {
+    "requestType": "ReqOpenManualItem",
+    "responseType": "ResCommon"
+  },
+  ".lq.Lobby.openPreChestItem": {
+    "requestType": "ReqOpenPreChestItem",
+    "responseType": "ResOpenPreChestItem"
+  },
+  ".lq.Lobby.openRandomRewardItem": {
+    "requestType": "ReqOpenRandomRewardItem",
+    "responseType": "ResOpenRandomRewardItem"
+  },
+  ".lq.Lobby.openidCheck": {
+    "requestType": "ReqOpenidCheck",
+    "responseType": "ResOauth2Check"
+  },
+  ".lq.Lobby.payMonthTicket": {
+    "requestType": "ReqCommon",
+    "responseType": "ResPayMonthTicket"
+  },
+  ".lq.Lobby.quitABMatch": {
+    "requestType": "ReqCommon",
+    "responseType": "ResCommon"
+  },
+  ".lq.Lobby.readAnnouncement": {
+    "requestType": "ReqReadAnnouncement",
+    "responseType": "ResCommon"
+  },
+  ".lq.Lobby.readGameRecord": {
+    "requestType": "ReqGameRecord",
+    "responseType": "ResCommon"
+  },
+  ".lq.Lobby.readMail": {
+    "requestType": "ReqReadMail",
+    "responseType": "ResCommon"
+  },
+  ".lq.Lobby.readSNS": {
+    "requestType": "ReqReadSNS",
+    "responseType": "ResReadSNS"
+  },
+  ".lq.Lobby.readyPlay": {
+    "requestType": "ReqRoomReady",
+    "responseType": "ResCommon"
+  },
+  ".lq.Lobby.receiveABMatchReward": {
+    "requestType": "ReqCommon",
+    "responseType": "ResCommon"
+  },
+  ".lq.Lobby.receiveAchievementGroupReward": {
+    "requestType": "ReqReceiveAchievementGroupReward",
+    "responseType": "ResReceiveAchievementGroupReward"
+  },
+  ".lq.Lobby.receiveAchievementReward": {
+    "requestType": "ReqReceiveAchievementReward",
+    "responseType": "ResReceiveAchievementReward"
+  },
+  ".lq.Lobby.receiveActivityFlipTask": {
+    "requestType": "ReqReceiveActivityFlipTask",
+    "responseType": "ResReceiveActivityFlipTask"
+  },
+  ".lq.Lobby.receiveActivityGift": {
+    "requestType": "ReqReceiveActivityGift",
+    "responseType": "ResCommon"
+  },
+  ".lq.Lobby.receiveActivitySpotReward": {
+    "requestType": "ReqReceiveActivitySpotReward",
+    "responseType": "ResReceiveActivitySpotReward"
+  },
+  ".lq.Lobby.receiveAllActivityGift": {
+    "requestType": "ReqReceiveAllActivityGift",
+    "responseType": "ResReceiveAllActivityGift"
+  },
+  ".lq.Lobby.receiveArenaReward": {
+    "requestType": "ReqArenaReward",
+    "responseType": "ResArenaReward"
+  },
+  ".lq.Lobby.receiveChallengeRankReward": {
+    "requestType": "ReqReceiveChallengeRankReward",
+    "responseType": "ResReceiveChallengeRankReward"
+  },
+  ".lq.Lobby.receiveCharacterRewards": {
+    "requestType": "ReqReceiveCharacterRewards",
+    "responseType": "ResReceiveCharacterRewards"
+  },
+  ".lq.Lobby.receiveEndingReward": {
+    "requestType": "ReqFinishedEnding",
+    "responseType": "ResCommon"
+  },
+  ".lq.Lobby.receiveRPGReward": {
+    "requestType": "ReqReceiveRPGReward",
+    "responseType": "ResReceiveRPGRewards"
+  },
+  ".lq.Lobby.receiveRPGRewards": {
+    "requestType": "ReqReceiveRPGRewards",
+    "responseType": "ResReceiveRPGRewards"
+  },
+  ".lq.Lobby.receiveUpgradeActivityReward": {
+    "requestType": "ReqReceiveUpgradeActivityReward",
+    "responseType": "ResReceiveUpgradeActivityReward"
+  },
+  ".lq.Lobby.receiveVersionReward": {
+    "requestType": "ReqCommon",
+    "responseType": "ResCommon"
+  },
+  ".lq.Lobby.receiveVillageBuildingReward": {
+    "requestType": "ReqReceiveVillageBuildingReward",
+    "responseType": "ResReceiveVillageBuildingReward"
+  },
+  ".lq.Lobby.receiveVillageTripReward": {
+    "requestType": "ReqReceiveVillageTripReward",
+    "responseType": "ResReceiveVillageTripReward"
+  },
+  ".lq.Lobby.recoverCombiningRecycle": {
+    "requestType": "ReqRecoverCombiningRecycle",
+    "responseType": "ResRecoverCombiningRecycle"
+  },
+  ".lq.Lobby.refreshChallenge": {
+    "requestType": "ReqCommon",
+    "responseType": "ResRefreshChallenge"
+  },
+  ".lq.Lobby.refreshDailyTask": {
+    "requestType": "ReqRefreshDailyTask",
+    "responseType": "ResRefreshDailyTask"
+  },
+  ".lq.Lobby.refreshGameObserveAuth": {
+    "requestType": "ReqRefreshGameObserveAuth",
+    "responseType": "ResRefreshGameObserveAuth"
+  },
+  ".lq.Lobby.refreshZHPShop": {
+    "requestType": "ReqReshZHPShop",
+    "responseType": "ResRefreshZHPShop"
+  },
+  ".lq.Lobby.removeCollectedGameRecord": {
+    "requestType": "ReqRemoveCollectedGameRecord",
+    "responseType": "ResRemoveCollectedGameRecord"
+  },
+  ".lq.Lobby.removeFriend": {
+    "requestType": "ReqRemoveFriend",
+    "responseType": "ResCommon"
+  },
+  ".lq.Lobby.replySNS": {
+    "requestType": "ReqReplySNS",
+    "responseType": "ResReplySNS"
+  },
+  ".lq.Lobby.responseCaptcha": {
+    "requestType": "ReqResponseCaptcha",
+    "responseType": "ResCommon"
+  },
+  ".lq.Lobby.richmanAcitivitySpecialMove": {
+    "requestType": "ReqRichmanSpecialMove",
+    "responseType": "ResRichmanNextMove"
+  },
+  ".lq.Lobby.richmanActivityChestInfo": {
+    "requestType": "ReqRichmanChestInfo",
+    "responseType": "ResRichmanChestInfo"
+  },
+  ".lq.Lobby.richmanActivityNextMove": {
+    "requestType": "ReqRichmanNextMove",
+    "responseType": "ResRichmanNextMove"
+  },
+  ".lq.Lobby.saveCommonViews": {
+    "requestType": "ReqSaveCommonViews",
+    "responseType": "ResCommon"
+  },
+  ".lq.Lobby.sayChatMessage": {
+    "requestType": "ReqSayChatMessage",
+    "responseType": "ResCommon"
+  },
+  ".lq.Lobby.searchAccountById": {
+    "requestType": "ReqSearchAccountById",
+    "responseType": "ResSearchAccountById"
+  },
+  ".lq.Lobby.searchAccountByPattern": {
+    "requestType": "ReqSearchAccountByPattern",
+    "responseType": "ResSearchAccountByPattern"
+  },
+  ".lq.Lobby.sellItem": {
+    "requestType": "ReqSellItem",
+    "responseType": "ResCommon"
+  },
+  ".lq.Lobby.sendActivityGiftToFriend": {
+    "requestType": "ReqSendActivityGiftToFriend",
+    "responseType": "ResSendActivityGiftToFriend"
+  },
+  ".lq.Lobby.sendClientMessage": {
+    "requestType": "ReqSendClientMessage",
+    "responseType": "ResCommon"
+  },
+  ".lq.Lobby.sendGiftToCharacter": {
+    "requestType": "ReqSendGiftToCharacter",
+    "responseType": "ResSendGiftToCharacter"
+  },
+  ".lq.Lobby.setHiddenCharacter": {
+    "requestType": "ReqSetHiddenCharacter",
+    "responseType": "ResSetHiddenCharacter"
+  },
+  ".lq.Lobby.setLoadingImage": {
+    "requestType": "ReqSetLoadingImage",
+    "responseType": "ResCommon"
+  },
+  ".lq.Lobby.setVillageWorker": {
+    "requestType": "ReqSetVillageWorker",
+    "responseType": "ResSetVillageWorker"
+  },
+  ".lq.Lobby.shopPurchase": {
+    "requestType": "ReqShopPurchase",
+    "responseType": "ResShopPurchase"
+  },
+  ".lq.Lobby.signup": {
+    "requestType": "ReqSignupAccount",
+    "responseType": "ResSignupAccount"
+  },
+  ".lq.Lobby.simulationActivityTrain": {
+    "requestType": "ReqSimulationActivityTrain",
+    "responseType": "ResSimulationActivityTrain"
+  },
+  ".lq.Lobby.solveGooglePayOrderV3": {
+    "requestType": "ReqSolveGooglePlayOrderV3",
+    "responseType": "ResCommon"
+  },
+  ".lq.Lobby.solveGooglePlayOrder": {
+    "requestType": "ReqSolveGooglePlayOrder",
+    "responseType": "ResCommon"
+  },
+  ".lq.Lobby.startCustomizedContest": {
+    "requestType": "ReqStartCustomizedContest",
+    "responseType": "ResCommon"
+  },
+  ".lq.Lobby.startRoom": {
+    "requestType": "ReqRoomStart",
+    "responseType": "ResCommon"
+  },
+  ".lq.Lobby.startSimulationActivityGame": {
+    "requestType": "ReqStartSimulationActivityGame",
+    "responseType": "ResStartSimulationActivityGame"
+  },
+  ".lq.Lobby.startUnifiedMatch": {
+    "requestType": "ReqStartUnifiedMatch",
+    "responseType": "ResCommon"
+  },
+  ".lq.Lobby.startVillageTrip": {
+    "requestType": "ReqStartVillageTrip",
+    "responseType": "ResCommon"
+  },
+  ".lq.Lobby.stopCustomizedContest": {
+    "requestType": "ReqCommon",
+    "responseType": "ResCommon"
+  },
+  ".lq.Lobby.takeAttachmentFromMail": {
+    "requestType": "ReqTakeAttachment",
+    "responseType": "ResCommon"
+  },
+  ".lq.Lobby.taskRequest": {
+    "requestType": "ReqTaskRequest",
+    "responseType": "ResCommon"
+  },
+  ".lq.Lobby.unbindPhoneNumber": {
+    "requestType": "ReqUnbindPhoneNumber",
+    "responseType": "ResCommon"
+  },
+  ".lq.Lobby.unfollowCustomizedContest": {
+    "requestType": "ReqTargetCustomizedContest",
+    "responseType": "ResCommon"
+  },
+  ".lq.Lobby.unlockActivitySpot": {
+    "requestType": "ReqUnlockActivitySpot",
+    "responseType": "ResCommon"
+  },
+  ".lq.Lobby.unlockActivitySpotEnding": {
+    "requestType": "ReqUnlockActivitySpotEnding",
+    "responseType": "ResCommon"
+  },
+  ".lq.Lobby.updateAccountSettings": {
+    "requestType": "ReqUpdateAccountSettings",
+    "responseType": "ResCommon"
+  },
+  ".lq.Lobby.updateCharacterSort": {
+    "requestType": "ReqUpdateCharacterSort",
+    "responseType": "ResCommon"
+  },
+  ".lq.Lobby.updateClientValue": {
+    "requestType": "ReqUpdateClientValue",
+    "responseType": "ResCommon"
+  },
+  ".lq.Lobby.updateCommentSetting": {
+    "requestType": "ReqUpdateCommentSetting",
+    "responseType": "ResCommon"
+  },
+  ".lq.Lobby.updateIDCardInfo": {
+    "requestType": "ReqUpdateIDCardInfo",
+    "responseType": "ResCommon"
+  },
+  ".lq.Lobby.updateReadComment": {
+    "requestType": "ReqUpdateReadComment",
+    "responseType": "ResCommon"
+  },
+  ".lq.Lobby.upgradeActivityBuff": {
+    "requestType": "ReqUpgradeActivityBuff",
+    "responseType": "ResActivityBuff"
+  },
+  ".lq.Lobby.upgradeActivityLevel": {
+    "requestType": "ReqUpgradeActivityLevel",
+    "responseType": "ResUpgradeActivityLevel"
+  },
+  ".lq.Lobby.upgradeChallenge": {
+    "requestType": "ReqCommon",
+    "responseType": "ResUpgradeChallenge"
+  },
+  ".lq.Lobby.upgradeCharacter": {
+    "requestType": "ReqUpgradeCharacter",
+    "responseType": "ResUpgradeCharacter"
+  },
+  ".lq.Lobby.upgradeVillageBuilding": {
+    "requestType": "ReqUpgradeVillageBuilding",
+    "responseType": "ResCommon"
+  },
+  ".lq.Lobby.useBagItem": {
+    "requestType": "ReqUseBagItem",
+    "responseType": "ResCommon"
+  },
+  ".lq.Lobby.useCommonView": {
+    "requestType": "ReqUseCommonView",
+    "responseType": "ResCommon"
+  },
+  ".lq.Lobby.useGiftCode": {
+    "requestType": "ReqUseGiftCode",
+    "responseType": "ResUseGiftCode"
+  },
+  ".lq.Lobby.useSpecialGiftCode": {
+    "requestType": "ReqUseGiftCode",
+    "responseType": "ResUseSpecialGiftCode"
+  },
+  ".lq.Lobby.useTitle": {
+    "requestType": "ReqUseTitle",
+    "responseType": "ResCommon"
+  },
+  ".lq.Lobby.userComplain": {
+    "requestType": "ReqUserComplain",
+    "responseType": "ResCommon"
+  },
+  ".lq.Lobby.verfifyCodeForSecure": {
+    "requestType": "ReqVerifyCodeForSecure",
+    "responseType": "ResVerfiyCodeForSecure"
+  },
+  ".lq.Lobby.verificationIAPOrder": {
+    "requestType": "ReqVerificationIAPOrder",
+    "responseType": "ResVerificationIAPOrder"
+  },
+  ".lq.Lobby.verifyMyCardOrder": {
+    "requestType": "ReqVerifyMyCardOrder",
+    "responseType": "ResCommon"
+  },
+  ".lq.Lobby.verifySteamOrder": {
+    "requestType": "ReqVerifySteamOrder",
+    "responseType": "ResCommon"
+  },
+  ".lq.Lobby.voteActivity": {
+    "requestType": "ReqVoteActivity",
+    "responseType": "ResVoteActivity"
+  }
+}

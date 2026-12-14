@@ -8,6 +8,13 @@ from . import utils
 
 DEFAULT_SETTING_FILE = 'settings.json'
 
+# 契约白名单常量（集中定义，避免魔数/字符串散落）
+UI_THEME_WHITELIST: frozenset[str] = frozenset({"linear", "wa", "native"})
+UI_COLOR_MODE_WHITELIST: frozenset[str] = frozenset({"dark", "light", "auto"})
+
+DEFAULT_UI_THEME: str = "linear"
+DEFAULT_UI_COLOR_MODE: str = "dark"
+
 class Settings:
     """ Settings class to load and save settings to json file"""
     def __init__(self, json_file:str=DEFAULT_SETTING_FILE) -> None:
@@ -30,6 +37,15 @@ class Settings:
         self.inject_process_name:str = self._get_value("inject_process_name", "jantama_mahjongsoul")
         self.language:str = self._get_value("language", list(LAN_OPTIONS.keys())[-1], self.valid_language)  # language code
         self.enable_overlay:bool = self._get_value("enable_overlay", True, self.valid_bool) # not shown
+
+        # AKASHA v3 旁路读牌雷达与专业跨端 UI 配置（契约第 2 节）
+        self.enable_belief_radar:bool = self._get_value("enable_belief_radar", True, self.valid_bool)
+        self.enable_belief_overlay:bool = self._get_value("enable_belief_overlay", True, self.valid_bool)
+        self.overlay_follow_theme:bool = self._get_value("overlay_follow_theme", False, self.valid_bool)
+        self.ui_theme:str = self._get_value("ui_theme", DEFAULT_UI_THEME, self.valid_ui_theme)
+        self.ui_color_mode:str = self._get_value("ui_color_mode", DEFAULT_UI_COLOR_MODE, self.valid_ui_color_mode)
+        self.ui_show_tooltips:bool = self._get_value("ui_show_tooltips", False, self.valid_bool)
+        self.enable_lan_companion:bool = self._get_value("enable_lan_companion", False, self.valid_bool)
         
         # AI Model settings
         self.model_type:str = self._get_value("model_type", "Local")
@@ -157,3 +173,11 @@ class Settings:
             if url.startswith(p):
                 return True
         return False
+
+    def valid_ui_theme(self, theme:str) -> bool:
+        """校验 UI 皮肤是否在白名单内。"""
+        return isinstance(theme, str) and theme in UI_THEME_WHITELIST
+
+    def valid_ui_color_mode(self, mode:str) -> bool:
+        """校验深浅色模式是否在白名单内。"""
+        return isinstance(mode, str) and mode in UI_COLOR_MODE_WHITELIST

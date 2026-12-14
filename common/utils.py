@@ -134,16 +134,24 @@ def wait_for_file(file:str, timeout:int=5) -> bool:
 
 
 def sub_run_args() -> dict:
-    """ return **args for subprocess.run"""
-    startup_info = subprocess.STARTUPINFO()
-    startup_info.dwFlags |= subprocess.STARTF_USESHOWWINDOW
-    startup_info.wShowWindow = subprocess.SW_HIDE
+    """返回 subprocess.run 的跨平台通用参数。
+
+    扩展点：仅在 Windows (win32) 下注入 STARTUPINFO/SW_HIDE 以隐藏控制台闪烁，
+    macOS/Linux 下禁用 shell=True 防止列表参数被拆解。
+    """
     args = {
-        'capture_output':True, 
+        'capture_output': True,
         'text': True,
         'check': False,
-        'shell': True,
-        'startupinfo': startup_info}
+    }
+    if sys.platform == "win32":
+        startup_info = subprocess.STARTUPINFO()
+        startup_info.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+        startup_info.wShowWindow = subprocess.SW_HIDE
+        args['shell'] = True
+        args['startupinfo'] = startup_info
+    else:
+        args['shell'] = False
     return args
 
 
@@ -158,33 +166,35 @@ def get_cert_serial_number(cert_file:str) ->str:
 
 
 def is_certificate_installed(cert_file:str) -> tuple[bool, str]:
-    """Check if the given certificate is installed in the system certificate store.
+    """跨平台检查指定根证书是否已安装到系统信任库。
+
     Returns:
-        (bool, str): True if the certificate is found in the system store, str is the stdout"""
-    # Get the hex serial number from the certificate file
+        (bool, str): 在 win32/darwin/linux 三端统一返回二元组 (是否已安装, 命令输出或说明)，
+        避免非 Windows 平台触发 AttributeError 或解包 TypeError。
+    """
     try:
         serial_number = get_cert_serial_number(cert_file)
-        
+
         if sys.platform == "win32":
-            # Use certutil to look up the certificate by its serial number in the Root store
+            # Windows：通过 certutil 按序列号查询 Root 证书库
             cmd = ['certutil', '-store', 'Root', serial_number]
             store_found_phrase = serial_number
         elif sys.platform == "darwin":
-            # TODO test on MacOS
-            # Use security to find the certificate by its serial number in the System keychain
+            # macOS：通过 security 查询系统钥匙串
             cmd = ['security', 'find-certificate', '-c', serial_number, '/Library/Keychains/System.keychain']
             store_found_phrase = 'attributes:'
-        else:   # unsupported platform
-            return False
+        else:
+            # Linux 及其他类 Unix 平台：系统证书库路径因发行版而异，统一返回 (False, 提示信息)
+            return False, f"Certificate store check is not automated on platform: {sys.platform}"
+
         args = sub_run_args()
         result = subprocess.run(cmd, **args)    #pylint:disable=subprocess-run-check
-        # Check if the command output indicates the certificate was found
-        if result.returncode==0:
-            if store_found_phrase in result.stdout or store_found_phrase.lower() in result.stdout:
-                return True, result.stdout + result.stderr
-        return False, result.stdout + result.stderr
+        output_text = (result.stdout or "") + (result.stderr or "")
+        if result.returncode == 0:
+            if store_found_phrase in output_text or store_found_phrase.lower() in output_text.lower():
+                return True, output_text
+        return False, output_text
     except subprocess.SubprocessError as e:
-        # error occured while running the command    
         return False, str(e)
     except Exception as e:
         return False, str(e)

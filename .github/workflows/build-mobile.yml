@@ -1,0 +1,181 @@
+name: Build Mobile & Verify Contracts
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+    branches: [main, master]
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      model_release_tag:
+        description: "包含 FP16 ONNX 模型的 GitHub Release Tag（留空则编基础校验 APK）"
+        required: false
+        default: ""
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  # ==========================================================================
+  # Job 1: Ubuntu 纯 CPU 契约单测（隔离仓库内 Windows libriichi 避免遮蔽）
+  # ==========================================================================
+  python-verify:
+    name: Python Contract Verify (Ubuntu CPU)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Isolate Windows prebuilt libriichi directory
+        run: |
+          if [ -d "libriichi" ]; then
+            mv libriichi libriichi_win_disabled
+            echo "Isolated Windows libriichi/ -> libriichi_win_disabled/"
+          fi
+          if [ -d "libriichi3p" ]; then
+            mv libriichi3p libriichi3p_win_disabled
+            echo "Isolated Windows libriichi3p/ -> libriichi3p_win_disabled/"
+          fi
+
+      - name: Setup Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+
+      - name: Install CI dependencies
+        run: |
+          python -m pip install --upgrade pip
+          if [ -f "requirements-ci.txt" ]; then
+            pip install -r requirements-ci.txt
+          else
+            pip install pytest numpy onnxruntime
+          fi
+
+      - name: Run pure-CPU contract unit tests
+        run: |
+          if [ -d "tests" ]; then
+            pytest -q tests/
+          else
+            echo "No tests/ directory found, skipping pytest."
+          fi
+
+  # ==========================================================================
+  # Job 2: Android arm64-v8a Rust JNI + 离线大包 APK 构建（防 404 死锁）
+  # ==========================================================================
+  android-apk:
+    name: Build Android APK (arm64-v8a)
+    runs-on: ubuntu-latest
+    needs: python-verify
+    env:
+      RUST_MIN_VERSION: "1.85.0"
+      BELIEF_ONNX: "akasha_v3_belief_net_fp16.onnx"
+      POLICY_ONNX: "zc211_bplus1_S3_fp16.onnx"
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Rust >= 1.85 with aarch64-linux-android target
+        uses: dtolnay/rust-toolchain@1.85.0
+        with:
+          targets: aarch64-linux-android
+
+      - name: Install cargo-ndk
+        uses: taiki-e/install-action@cargo-ndk
+
+      - name: Run host Rust unit tests (rust-encoder)
+        working-directory: mobile/android/rust-encoder
+        run: cargo test -- --nocapture
+
+      - name: Build libmjc_encoder.so for arm64-v8a
+        working-directory: mobile/android/rust-encoder
+        run: |
+          # 自动探测 GitHub Runner 预装的 Android NDK
+          if [ -z "${ANDROID_NDK_HOME:-}" ]; then
+            export ANDROID_NDK_HOME="$(ls -d ${ANDROID_HOME}/ndk/* | sort -V | tail -n 1)"
+          fi
+          echo "Using ANDROID_NDK_HOME=${ANDROID_NDK_HOME}"
+          mkdir -p ../app/src/main/jniLibs
+          cargo ndk -t arm64-v8a -o ../app/src/main/jniLibs build --release
+          ls -lh ../app/src/main/jniLibs/arm64-v8a/libmjc_encoder.so
+
+      - name: Sync shared gui/web assets into Android assets/web
+        run: |
+          mkdir -p mobile/android/app/src/main/assets/web
+          if [ -d "gui/web" ]; then
+            cp -r gui/web/. mobile/android/app/src/main/assets/web/
+            ls -lh mobile/android/app/src/main/assets/web/
+          else
+            echo "Warning: gui/web/ not found, skipping asset sync."
+          fi
+
+      - name: Fetch FP16 ONNX models (Anti-404 deadlock strategy)
+        id: fetch_models
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          MODELS_DIR="mobile/android/app/src/main/assets/models"
+          mkdir -p "${MODELS_DIR}"
+
+          TARGET_TAG=""
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            TARGET_TAG="${{ inputs.model_release_tag }}"
+          elif [ "${{ github.event_name }}" = "release" ]; then
+            TARGET_TAG="${{ github.event.release.tag_name }}"
+          fi
+
+          if [ -n "${TARGET_TAG}" ]; then
+            echo "Fetching FP16 ONNX assets from release tag: ${TARGET_TAG}"
+            if gh release download "${TARGET_TAG}" \
+              --pattern "${BELIEF_ONNX}" \
+              --pattern "${POLICY_ONNX}" \
+              --dir "${MODELS_DIR}" \
+              --clobber; then
+              echo "offline_bundle=true" >> "$GITHUB_OUTPUT"
+              ls -lh "${MODELS_DIR}"
+            else
+              echo "::warning::Release ${TARGET_TAG} 未找到完整 ONNX 资产，降级构建基础校验 APK 以防死锁"
+              echo "offline_bundle=false" >> "$GITHUB_OUTPUT"
+            fi
+          else
+            echo "Push/PR 阶段跳过强制拉取 Release 大模型，构建基础校验 APK 保障绿灯"
+            echo "offline_bundle=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Setup JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.10.2"
+
+      - name: Assemble Android APK
+        working-directory: mobile/android
+        run: |
+          gradle :app:assembleDebug --no-daemon --stacktrace
+          ls -lh app/build/outputs/apk/debug/
+
+      - name: Upload APK Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.fetch_models.outputs.offline_bundle == 'true' && 'MahjongCopilot-Android-Offline-Full-arm64' || 'MahjongCopilot-Android-Verify-arm64' }}
+          path: mobile/android/app/build/outputs/apk/debug/*.apk
+          retention-days: 14
+
+      - name: Write build summary
+        run: |
+          APK_PATH="$(ls mobile/android/app/build/outputs/apk/debug/*.apk | head -n 1)"
+          APK_SIZE="$(du -h "${APK_PATH}" | cut -f1)"
+          {
+            echo "### Android APK 构建完成"
+            echo "- 产物模式: \`$([ "${{ steps.fetch_models.outputs.offline_bundle }}" = "true" ] && echo "离线全模型大包 (Full Offline)" || echo "基础校验包 (Verify Only)")\`"
+            echo "- APK 大小: \`${APK_SIZE}\`"
+            echo "- ABI: \`arm64-v8a\`"
+          } >> "$GITHUB_STEP_SUMMARY"

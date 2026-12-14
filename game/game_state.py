@@ -2,6 +2,8 @@
 This module processes Majsoul game state and take liqi messages as inputs,
 and interfaces with AI bot to generate reactions.
 """
+import json
+import threading
 import time
 
 from liqi import MsgType
@@ -12,6 +14,19 @@ from common.mj_helper import MjaiType, GameInfo, MJAI_WINDS, ChiPengGang, MSGang
 from common.log_helper import LOGGER
 from common.utils import GameMode
 from bot import Bot, reaction_convert_meta
+
+try:
+    import libriichi as _libriichi_4p
+except Exception:  # pylint: disable=broad-exception-caught
+    try:
+        import riichi as _libriichi_4p
+    except Exception:  # pylint: disable=broad-exception-caught
+        _libriichi_4p = None
+
+# 旁路读牌状态机配置常量
+BELIEF_OBS_VERSION = 4
+BELIEF_AT_KAN_SELECT = False
+BELIEF_SKIP_INFER_EVENT_TYPES = frozenset({MjaiType.START_GAME})
 
 NO_EFFECT_METHODS = [
     '.lq.NotifyPlayerLoadGameReady',        # Notify: the game starts
@@ -50,16 +65,27 @@ class KyokuState:
 class GameState:
     """ Stores Majsoul game state and processes inputs outputs to/from Bot"""
 
-    def __init__(self, bot:Bot) -> None:
+    def __init__(self, bot:Bot, belief_sidecar=None, enable_belief_radar:bool=True) -> None:
         """ 
         params:
-            bot (Bot): Bot implemetation"""
+            bot (Bot): Bot implemetation
+            belief_sidecar: 可选 AKASHA v3 旁路读牌引擎（BeliefNetSidecar）
+            enable_belief_radar (bool): 是否开启 4P 旁路读牌推理
+        """
 
         self.mjai_bot:Bot = bot         # mjai bot for generating reactions
         if self.mjai_bot is None:
             raise ValueError("Bot is None")
         self.mjai_pending_input_msgs = []   # input msgs to be fed into bot
         self.game_mode:GameMode = None      # Game mode
+
+        ### AKASHA v3 独立旁路读牌状态机（仅 4P 启用，对主 Bot 零干扰）
+        self._belief_sidecar = belief_sidecar
+        self._enable_belief_radar:bool = bool(enable_belief_radar)
+        self._belief_state = None
+        self._belief_fed_count:int = 0
+        self._latest_belief:dict | None = None
+        self._belief_lock = threading.Lock()
         
         ### Game info
         self.account_id = 0                     # Majsoul account id
@@ -84,6 +110,110 @@ class GameState:
         """ if any new round has started (so game info is available)"""
         self.is_game_ended:bool = False         # if game has ended    
              
+    def set_belief_enabled(self, enabled: bool) -> None:
+        """动态切换 4P 旁路读牌雷达开关；关闭时立即清空缓存结果，但保持内部状态机同步。"""
+        self._enable_belief_radar = bool(enabled)
+        if not self._enable_belief_radar:
+            with self._belief_lock:
+                self._latest_belief = None
+
+    def get_latest_belief(self) -> dict | None:
+        """返回最新一帧 4P 旁路读牌雷达结果；未开局/3P/关闭/结束/不可用时返回 None。"""
+        if (
+            self.game_mode != GameMode.MJ4P
+            or not self._enable_belief_radar
+            or not self.is_round_started
+            or self.is_game_ended
+        ):
+            return None
+        with self._belief_lock:
+            return dict(self._latest_belief) if isinstance(self._latest_belief, dict) else None
+
+    def _init_belief_state(self) -> None:
+        """初始化独立 4P 旁路 libriichi PlayerState（3P 显式禁用）。"""
+        self._belief_fed_count = 0
+        with self._belief_lock:
+            self._latest_belief = None
+
+        if self.game_mode != GameMode.MJ4P or _libriichi_4p is None:
+            self._belief_state = None
+            return
+
+        try:
+            self._belief_state = _libriichi_4p.state.PlayerState(self.seat)
+        except Exception as exc:  # pylint: disable=broad-exception-caught
+            LOGGER.warning("Failed to init belief PlayerState(seat=%s): %s", self.seat, exc)
+            self._belief_state = None
+
+    def _run_belief_inference(self) -> None:
+        """对当前独立旁路 PlayerState 编码 obs(4, False) 并触发 BeliefNetSidecar。"""
+        if (
+            self.game_mode != GameMode.MJ4P
+            or not self._enable_belief_radar
+            or self._belief_state is None
+            or self._belief_sidecar is None
+            or not getattr(self._belief_sidecar, "available", False)
+            or not self.is_round_started
+            or self.is_game_ended
+        ):
+            return
+
+        try:
+            obs, _mask = self._belief_state.encode_obs(BELIEF_OBS_VERSION, BELIEF_AT_KAN_SELECT)
+            opp_riichi = [
+                bool(self.kyoku_state.player_reach[(self.seat + rel) % 4])
+                for rel in (1, 2, 3)
+            ]
+            hand_tiles = list(self.kyoku_state.my_tehai or [])
+            if self.kyoku_state.my_tsumohai:
+                hand_tiles.append(self.kyoku_state.my_tsumohai)
+            result = self._belief_sidecar.predict(
+                obs,
+                opp_riichi=opp_riichi,
+                my_hand_tiles=hand_tiles,
+            )
+            with self._belief_lock:
+                self._latest_belief = result
+        except Exception as exc:  # pylint: disable=broad-exception-caught
+            LOGGER.warning("Belief sidecar inference skipped due to error: %s", exc)
+
+    def _sync_belief_radar(self) -> None:
+        """将 mjai_pending_input_msgs 中尚未喂入旁路的新事件增量同步到独立 PlayerState。
+
+        关键设计：
+        1. 在 `_react_all` 检查 `operationList` 之前调用，确保对手摸牌/切牌/立直等无操作回合也能实时刷新；
+        2. 通过 `_belief_fed_count` 游标保证每条 mjai 事件只喂一次，绝不重复或漏喂；
+        3. 即使局中关闭雷达开关，仍持续推进状态机，随时重新开启无需重建。
+        """
+        if self.game_mode != GameMode.MJ4P:
+            self._belief_fed_count = len(self.mjai_pending_input_msgs)
+            with self._belief_lock:
+                self._latest_belief = None
+            return
+
+        if self._belief_state is None:
+            self._belief_fed_count = len(self.mjai_pending_input_msgs)
+            return
+
+        total = len(self.mjai_pending_input_msgs)
+        if self._belief_fed_count >= total:
+            return
+
+        new_msgs = self.mjai_pending_input_msgs[self._belief_fed_count:total]
+        self._belief_fed_count = total
+
+        has_in_round_event = False
+        for ev in new_msgs:
+            try:
+                self._belief_state.update(json.dumps(ev))
+                if ev.get("type") not in BELIEF_SKIP_INFER_EVENT_TYPES:
+                    has_in_round_event = True
+            except Exception as exc:  # pylint: disable=broad-exception-caught
+                LOGGER.warning("Belief PlayerState update failed on %s: %s", ev.get("type"), exc)
+
+        if has_in_round_event and not self.is_ms_syncing:
+            self._run_belief_inference()
+
     def get_game_info(self) -> GameInfo:
         """ Return game info. Return None if N/A"""        
         if self.is_round_started:
@@ -231,6 +361,8 @@ class GameState:
             reacts.append(react)
         LOGGER.debug('Finished syncing game')
         self.is_ms_syncing = False
+        # 断线重连同步完成后补跑一次旁路推理，确保恢复瞬间读牌雷达立刻就绪
+        self._run_belief_inference()
         if reacts:
             return reacts[-1]
         else:
@@ -259,6 +391,7 @@ class GameState:
         
         self.seat = seatList.index(self.account_id)
         self.mjai_bot.init_bot(self.seat, self.game_mode)
+        self._init_belief_state()
         # Start_game has no effect for mjai bot, omit here
         self.mjai_pending_input_msgs.append(
             {
@@ -273,6 +406,9 @@ class GameState:
         """ Start kyoku """
         self.kyoku_state = KyokuState()
         self.mjai_pending_input_msgs = []
+        self._belief_fed_count = 0
+        with self._belief_lock:
+            self._latest_belief = None
 
         liqi_data_data = liqi_data['data']
         self.kyoku_state.bakaze = MJAI_WINDS[liqi_data_data['chang']]
@@ -561,6 +697,9 @@ class GameState:
     def ms_end_kyoku(self) -> dict | None:
         """ End kyoku and get None as reaction"""
         self.mjai_pending_input_msgs = []
+        self._belief_fed_count = 0
+        with self._belief_lock:
+            self._latest_belief = None
         # self.mjai_pending_input_msgs.append(
         #     {
         #         'type': MJAI_TYPE.END_KYOKU
@@ -583,6 +722,9 @@ class GameState:
         # )
         # self._react_all()
         self.is_game_ended = True
+        self._belief_fed_count = 0
+        with self._belief_lock:
+            self._latest_belief = None
         return None     # no reaction for end_game
     
     def ms_template(self, liqi_data:dict) -> dict:
@@ -596,6 +738,9 @@ class GameState:
         returns:
             dict: the last reaction(output) from bot, or None
         """
+        # 无论本帧是否有我方可操作项，先将新增 mjai 事件同步喂入 4P 独立旁路读牌雷达
+        self._sync_belief_radar()
+
         if data: 
             if 'operation' not in data or 'operationList' not in data['operation'] or len(data['operation']['operationList']) == 0:
                 return None
@@ -610,6 +755,7 @@ class GameState:
             LOGGER.error("Bot react error: %s", e, exc_info=True)
             output_reaction = None
         self.mjai_pending_input_msgs = [] # clear intput queue
+        self._belief_fed_count = 0
         
         if output_reaction is None:
             return None

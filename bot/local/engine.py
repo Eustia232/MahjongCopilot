@@ -1,7 +1,9 @@
 """ Mortal Engine for 4p game"""
+from contextlib import nullcontext
 import torch
 import numpy as np
 from torch.distributions import Normal, Categorical
+from bot.local.belief_engine import select_inference_device
 from bot.local.model import Brain, DQN
 
 class MortalEngine:
@@ -41,10 +43,9 @@ class MortalEngine:
         self.top_p = top_p
 
     def react_batch(self, obs, masks, invisible_obs):
-        with (
-            torch.autocast(self.device.type, enabled=self.enable_amp),
-            torch.no_grad(),
-        ):
+        # 仅在显式开启 AMP 时进入 torch.autocast，规避 MPS/CPU 兼容性问题
+        amp_ctx = torch.autocast(self.device.type) if self.enable_amp else nullcontext()
+        with amp_ctx, torch.no_grad():
             return self._react_batch(obs, masks, invisible_obs)
 
     def _react_batch(self, obs, masks, invisible_obs):
@@ -125,10 +126,9 @@ class EnsembleMortalEngine:
         self.top_p = top_p
 
     def react_batch(self, obs, masks, invisible_obs):
-        with (
-            torch.autocast(self.device.type, enabled=self.enable_amp),
-            torch.no_grad(),
-        ):
+        # 仅在显式开启 AMP 时进入 torch.autocast，规避 MPS/CPU 兼容性问题
+        amp_ctx = torch.autocast(self.device.type) if self.enable_amp else nullcontext()
+        with amp_ctx, torch.no_grad():
             obs_t = torch.as_tensor(np.stack(obs, axis=0), device=self.device)
             masks_t = torch.as_tensor(np.stack(masks, axis=0), device=self.device)
             batch_size = obs_t.shape[0]
@@ -169,10 +169,7 @@ def get_engine(model_file:str) -> MortalEngine:
     """ Create and return Mortal engine object
     params:
         model_file(str): Mortal model file path"""
-    if torch.cuda.is_available():
-        device = torch.device('cuda')
-    else:
-        device = torch.device('cpu')
+    device = select_inference_device()
 
     state = torch.load(model_file, map_location='cpu', weights_only=False)
 

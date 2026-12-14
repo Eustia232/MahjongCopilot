@@ -1,0 +1,10 @@
+# 纯 CPU 跨平台 CI 契约验证依赖（供 GitHub Actions Ubuntu python-verify 使用）
+# 注意：不含 Windows 专用或重型 GUI/浏览器依赖（pyinstaller / playwright / mitmproxy）
+--extra-index-url https://download.pytorch.org/whl/cpu
+torch
+numpy
+requests
+cryptography
+onnx
+onnxruntime
+pytest

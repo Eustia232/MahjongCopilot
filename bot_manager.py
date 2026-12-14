@@ -21,6 +21,7 @@ from common.lan_str import LanStr
 from common import utils
 from common.utils import FPSCounter
 from bot import Bot, get_bot
+from bot.local.belief_engine import BeliefNetSidecar
 
 
 METHODS_TO_IGNORE = [
@@ -43,6 +44,8 @@ class BotManager:
         self.browser = GameBrowser(self.st.browser_width, self.st.browser_height)
         self.automation = Automation(self.browser, self.st)
         self.bot:Bot = None
+        # AKASHA v3 4P 独立旁路读牌雷达（缺失权重时静默降级，不阻塞启动）
+        self.belief_sidecar = BeliefNetSidecar()
 
         self._thread:threading.Thread = None
         self._stop_event = threading.Event()
@@ -97,6 +100,21 @@ class BotManager:
             return None
         
         return self.game_state.get_game_info()
+
+    def is_belief_radar_available(self) -> bool:
+        """返回 AKASHA v3 旁路读牌权重是否已就绪。"""
+        return bool(self.belief_sidecar and self.belief_sidecar.available)
+
+    def get_latest_belief(self) -> dict | None:
+        """返回当前对局最新一帧 4P 旁路读牌雷达结果；关闭/3P/未开局时返回 None。"""
+        if not getattr(self.st, "enable_belief_radar", True):
+            if self.game_state is not None:
+                self.game_state.set_belief_enabled(False)
+            return None
+        if self.game_state is None:
+            return None
+        self.game_state.set_belief_enabled(True)
+        return self.game_state.get_latest_belief()
     
     
     def is_game_syncing(self) -> bool:
@@ -381,7 +399,11 @@ class BotManager:
                     LOGGER.info("authGame msg: %s", liqimsg)
                     LOGGER.info("Game Started. Game Flow ID=%s", msg.flow_id)
                     self.game_flow_id = msg.flow_id
-                    self.game_state = GameState(self.bot)    # create game state with bot
+                    self.game_state = GameState(
+                        self.bot,
+                        belief_sidecar=self.belief_sidecar,
+                        enable_belief_radar=getattr(self.st, "enable_belief_radar", True),
+                    )    # create game state with bot & belief sidecar
                     self.game_state.input(liqimsg)      # authGame -> mjai:start_game, no reaction
                     self.game_exception = None
                     self.automation.on_enter_game()
@@ -470,11 +492,31 @@ class BotManager:
     
         
     def _update_overlay_guide(self):
-        # Update overlay guide given pending reaction
+        # Update overlay guide given pending reaction (with optional belief danger tiles & theme config)
         reaction = self.get_pending_reaction()
         if reaction:
             guide, options = mjai_reaction_2_guide(reaction, 3, self.st.lan())
-            self.browser.overlay_update_guidance(guide, self.st.lan().OPTIONS_TITLE, options)
+            danger_tiles = None
+            if getattr(self.st, "enable_belief_overlay", True):
+                belief = self.get_latest_belief()
+                if isinstance(belief, dict):
+                    danger_tiles = belief.get("danger_tiles") or None
+            theme_cfg = {
+                "theme": getattr(self.st, "ui_theme", "linear"),
+                "color_mode": getattr(self.st, "ui_color_mode", "dark"),
+                "follow_theme": getattr(self.st, "overlay_follow_theme", False),
+            }
+            try:
+                self.browser.overlay_update_guidance(
+                    guide,
+                    self.st.lan().OPTIONS_TITLE,
+                    options,
+                    danger_tiles=danger_tiles,
+                    theme_cfg=theme_cfg,
+                )
+            except TypeError:
+                # 向后兼容仅接收 3 个参数的旧版 overlay_update_guidance 实现或测试桩
+                self.browser.overlay_update_guidance(guide, self.st.lan().OPTIONS_TITLE, options)
         else:
             self.browser.overlay_clear_guidance()
             

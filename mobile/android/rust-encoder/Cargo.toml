@@ -1,0 +1,23 @@
+[package]
+name = "mjc_encoder"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+license = "GPL-3.0-or-later"
+description = "Self-contained Android JNI observation encoder wrapping libriichi::state::PlayerState (obs v4: 1012x34, mask: 46)"
+
+[lib]
+name = "mjc_encoder"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+riichi = { package = "libriichi", path = "vendor/libriichi", default-features = false }
+jni = "0.21"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = "symbols"
