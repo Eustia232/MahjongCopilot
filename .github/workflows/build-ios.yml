@@ -12,14 +12,19 @@ on:
         required: false
         default: "v0.7.0-zc211-m00"
         type: string
+      runner_label:
+        description: "GitHub macOS Runner 标签（默认 macos-15-intel 避开 arm64 队列拥堵）"
+        required: false
+        default: "macos-15-intel"
+        type: string
 
 permissions:
   contents: read
 
 jobs:
   build-ios-ipa:
-    name: Build iOS Unsigned IPA (macos-latest / arm64)
-    runs-on: macos-latest
+    name: Build iOS Unsigned IPA (arm64)
+    runs-on: ${{ inputs.runner_label || 'macos-15-intel' }}
     env:
       BELIEF_ONNX: "akasha_v3_belief_net_fp16.onnx"
       POLICY_ONNX: "zc211_bplus1_S3_fp16.onnx"
