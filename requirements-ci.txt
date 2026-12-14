@@ -7,4 +7,5 @@ requests
 cryptography
 onnx
 onnxruntime
+protobuf
 pytest
