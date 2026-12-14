@@ -64,9 +64,81 @@
     );
   }
 
-  /** 判断当前模式名称：'android' | 'http' */
+  /** 判断是否运行在 iOS WKWebView 原生桥接环境 */
+  function hasIosBridge() {
+    return (
+      typeof global.webkit === 'object' &&
+      global.webkit !== null &&
+      typeof global.webkit.messageHandlers === 'object' &&
+      global.webkit.messageHandlers !== null &&
+      typeof global.webkit.messageHandlers.mjcBridge === 'object' &&
+      global.webkit.messageHandlers.mjcBridge !== null &&
+      typeof global.webkit.messageHandlers.mjcBridge.postMessage === 'function'
+    );
+  }
+
+  // iOS WKWebView 异步桥接状态缓存与 Promise 回调表
+  let iosReqSeq = 1;
+  let latestIosState = null;
+  const iosPendingMap = new Map();
+
+  function parseMaybeJson(raw) {
+    if (typeof raw !== 'string') return raw;
+    try {
+      return JSON.parse(raw);
+    } catch (_) {
+      return raw;
+    }
+  }
+
+  // 供 iOS Swift 原生侧主动推送最新状态快照（window.__mjcOnNativeState）
+  global.__mjcOnNativeState = function (rawState) {
+    const parsed = parseMaybeJson(rawState);
+    if (parsed && typeof parsed === 'object') {
+      latestIosState = parsed;
+    }
+  };
+
+  // 供 iOS Swift 原生侧回传异步请求结果（window.__mjcOnNativeResponse）
+  global.__mjcOnNativeResponse = function (reqId, rawResult) {
+    const entry = iosPendingMap.get(reqId);
+    if (!entry) return;
+    iosPendingMap.delete(reqId);
+    clearTimeout(entry.timer);
+    entry.resolve(parseMaybeJson(rawResult));
+  };
+
+  /** 通过 iOS WKWebView messageHandler 发送异步消息并等待回传 */
+  function callIosBridge(message) {
+    return new Promise(function (resolve) {
+      const reqId = iosReqSeq++;
+      const timer = setTimeout(function () {
+        iosPendingMap.delete(reqId);
+        if (message.type === 'getState' && latestIosState) {
+          resolve({ ok: true, data: latestIosState });
+        } else {
+          resolve({ ok: false, error: 'iOS native bridge timeout' });
+        }
+      }, BRIDGE_CONFIG.defaultTimeoutMs);
+
+      iosPendingMap.set(reqId, { resolve, timer });
+      try {
+        global.webkit.messageHandlers.mjcBridge.postMessage(
+          Object.assign({ id: reqId }, message)
+        );
+      } catch (err) {
+        iosPendingMap.delete(reqId);
+        clearTimeout(timer);
+        resolve({ ok: false, error: String(err && err.message ? err.message : err) });
+      }
+    });
+  }
+
+  /** 判断当前模式名称：'android' | 'ios' | 'http' */
   function getTransportMode() {
-    return hasAndroidBridge() ? 'android' : 'http';
+    if (hasAndroidBridge()) return 'android';
+    if (hasIosBridge()) return 'ios';
+    return 'http';
   }
 
   /** 获取当前 HTTP API 基址 */
@@ -97,6 +169,22 @@
       } catch (err) {
         return { ok: false, error: String(err && err.message ? err.message : err) };
       }
+    }
+
+    if (hasIosBridge()) {
+      const resp = await callIosBridge({ type: 'getState' });
+      if (resp && resp.ok && resp.data) {
+        latestIosState = resp.data;
+        return { ok: true, data: resp.data };
+      }
+      if (resp && typeof resp === 'object' && !('ok' in resp)) {
+        latestIosState = resp;
+        return { ok: true, data: resp };
+      }
+      if (latestIosState) {
+        return { ok: true, data: latestIosState };
+      }
+      return { ok: false, error: (resp && resp.error) || 'iOS getState failed' };
     }
 
     const url = getApiBase() + BRIDGE_CONFIG.endpoints.state;
@@ -139,6 +227,14 @@
       }
     }
 
+    if (hasIosBridge()) {
+      return await callIosBridge({
+        type: 'postAction',
+        action: bodyObj.action,
+        payload: payload || {},
+      });
+    }
+
     const url = getApiBase() + BRIDGE_CONFIG.endpoints.action;
     try {
       const res = await fetch(url, {
@@ -161,7 +257,7 @@
    * @param {string} pin 6位数字PIN码
    */
   async function authWithPin(pin) {
-    if (hasAndroidBridge()) {
+    if (hasAndroidBridge() || hasIosBridge()) {
       return { ok: true, token: '' };
     }
     const url = getApiBase() + BRIDGE_CONFIG.endpoints.auth;
@@ -188,7 +284,7 @@
    * - HTTP 模式下支持 __MJC_API_BASE__ + /tiles/xxx.svg
    */
   function getTileUrl(filename) {
-    if (hasAndroidBridge()) {
+    if (hasAndroidBridge() || hasIosBridge()) {
       return BRIDGE_CONFIG.endpoints.tilesPrefix + filename;
     }
     const base = getApiBase();
@@ -199,6 +295,7 @@
     config: BRIDGE_CONFIG,
     getTransportMode,
     hasAndroidBridge,
+    hasIosBridge,
     getApiBase,
     getToken: readStoredToken,
     setToken: writeStoredToken,

@@ -7,7 +7,9 @@ import android.content.Context
 import android.util.Log
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.File
 import java.io.FileNotFoundException
+import java.io.FileOutputStream
 import java.nio.FloatBuffer
 import kotlin.math.round
 
@@ -189,16 +191,20 @@ class BeliefOnnxRunner(context: Context) : AutoCloseable {
         return MobileConfig.MJAI_TILES_34.indexOf(norm)
     }
 
+    /**
+     * P1-1 + P2-3: 将模型流式解压缓存至 `context.cacheDir/onnx_models/`，
+     * 通过文件路径调用 `env.createSession(path, opts)`，彻底消除 Java 堆 ByteArray OOM 峰值。
+     */
     private fun loadModelFromAssets(context: Context, assetPath: String): OrtSession? {
         return try {
-            val bytes = context.assets.open(assetPath).use { it.readBytes() }
+            val modelFile = extractAssetToCache(context, assetPath)
             val opts = OrtSession.SessionOptions().apply {
                 setIntraOpNumThreads(MobileConfig.ORT_INTRA_OP_THREADS)
                 setInterOpNumThreads(MobileConfig.ORT_INTER_OP_THREADS)
                 setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT)
             }
-            Log.i(TAG, "已离线加载 BeliefNet ONNX 模型 ($assetPath, ${bytes.size / 1024} KB)")
-            env.createSession(bytes, opts)
+            Log.i(TAG, "已离线加载 BeliefNet ONNX 模型 (${modelFile.name}, ${modelFile.length() / 1024} KB)")
+            env.createSession(modelFile.absolutePath, opts)
         } catch (_: FileNotFoundException) {
             Log.w(TAG, "未内置 $assetPath，BeliefNet 进入优雅降级模式")
             null
@@ -206,6 +212,42 @@ class BeliefOnnxRunner(context: Context) : AutoCloseable {
             Log.e(TAG, "加载 BeliefNet 模型失败，降级运行: ${e.message}")
             null
         }
+    }
+
+    private fun extractAssetToCache(context: Context, assetPath: String): File {
+        val cacheDir = File(context.cacheDir, "onnx_models").apply { mkdirs() }
+        val fileName = assetPath.substringAfterLast('/')
+        val targetFile = File(cacheDir, fileName)
+
+        // 先尝试获取未压缩 asset 长度，用于体积校验避免重复拷贝
+        val expectedLength = runCatching {
+            context.assets.openFd(assetPath).use { it.length }
+        }.getOrDefault(-1L)
+
+        if (targetFile.exists() && targetFile.length() > 0L &&
+            (expectedLength <= 0L || targetFile.length() == expectedLength)
+        ) {
+            return targetFile
+        }
+
+        val tmpFile = File(cacheDir, "$fileName.tmp")
+        context.assets.open(assetPath).use { input ->
+            FileOutputStream(tmpFile).use { output ->
+                val buffer = ByteArray(64 * 1024)
+                while (true) {
+                    val read = input.read(buffer)
+                    if (read <= 0) break
+                    output.write(buffer, 0, read)
+                }
+                output.flush()
+            }
+        }
+        if (targetFile.exists()) targetFile.delete()
+        if (!tmpFile.renameTo(targetFile)) {
+            tmpFile.copyTo(targetFile, overwrite = true)
+            tmpFile.delete()
+        }
+        return targetFile
     }
 
     private fun round2(v: Double): Double = round(v * 100.0) / 100.0

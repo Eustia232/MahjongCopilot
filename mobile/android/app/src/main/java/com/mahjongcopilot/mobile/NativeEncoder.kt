@@ -51,6 +51,12 @@ class NativeEncoder(private val seat: Int) : AutoCloseable {
         }
     }
 
+    /** 获取立直宣言后的 37 维合法听牌切牌掩码（不污染当前 PlayerState） */
+    fun riichiDiscardMask(): FloatArray? {
+        if (!isReady) return null
+        return nativeRiichiDiscardMask(handle)
+    }
+
     override fun close() {
         val ptr = handle
         handle = 0L
@@ -93,6 +99,9 @@ class NativeEncoder(private val seat: Int) : AutoCloseable {
             handle: Long,
             atKanSelect: Boolean
         ): FloatArray?
+
+        @JvmStatic
+        private external fun nativeRiichiDiscardMask(handle: Long): FloatArray?
 
         @JvmStatic
         private external fun nativeDestroy(handle: Long)

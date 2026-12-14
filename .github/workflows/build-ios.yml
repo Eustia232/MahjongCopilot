@@ -1,0 +1,148 @@
+name: Build iOS Unsigned IPA (arm64)
+
+on:
+  push:
+    paths:
+      - "mobile/ios/**"
+      - ".github/workflows/build-ios.yml"
+  workflow_dispatch:
+    inputs:
+      model_release_tag:
+        description: "包含 FP16 ONNX 双模型的 GitHub Release Tag（缺失时自动降级基础包）"
+        required: false
+        default: "v0.7.0-zc211-m00"
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  build-ios-ipa:
+    name: Build iOS Unsigned IPA (macos-latest / arm64)
+    runs-on: macos-latest
+    env:
+      BELIEF_ONNX: "akasha_v3_belief_net_fp16.onnx"
+      POLICY_ONNX: "zc211_bplus1_S3_fp16.onnx"
+      IPA_NAME: "MahjongCopilot-Next-ios-arm64-unsigned.ipa"
+      DEFAULT_MODEL_TAG: "v0.7.0-zc211-m00"
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Rust stable with aarch64-apple-ios target
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios
+
+      - name: Run host Rust C-ABI unit tests
+        working-directory: mobile/ios/rust-ios
+        run: cargo test -- --nocapture
+
+      - name: Build libmjc_ios_encoder.a for aarch64-apple-ios
+        working-directory: mobile/ios/rust-ios
+        run: |
+          cargo build --release --target aarch64-apple-ios
+          ls -lh target/aarch64-apple-ios/release/libmjc_ios_encoder.a
+
+      - name: Sync shared gui/web assets into mobile/ios/Resources/web
+        run: |
+          mkdir -p mobile/ios/Resources/web
+          if [ -d "gui/web" ]; then
+            cp -R gui/web/. mobile/ios/Resources/web/
+            ls -lh mobile/ios/Resources/web/
+          else
+            echo "::warning::gui/web/ 目录不存在，跳过前端资源同步"
+          fi
+
+      - name: Fetch FP16 ONNX models (Anti-404 deadlock strategy)
+        id: fetch_models
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          MODELS_DIR="mobile/ios/Resources/models"
+          mkdir -p "${MODELS_DIR}"
+
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            TARGET_TAG="${{ inputs.model_release_tag }}"
+          else
+            TARGET_TAG="${DEFAULT_MODEL_TAG}"
+          fi
+
+          if [ -n "${TARGET_TAG}" ]; then
+            echo "尝试从 Release ${TARGET_TAG} 拉取 FP16 ONNX 双模型..."
+            if gh release download "${TARGET_TAG}" \
+              --pattern "${BELIEF_ONNX}" \
+              --pattern "${POLICY_ONNX}" \
+              --dir "${MODELS_DIR}" \
+              --clobber; then
+              if [ -f "${MODELS_DIR}/${BELIEF_ONNX}" ] && [ -f "${MODELS_DIR}/${POLICY_ONNX}" ]; then
+                echo "offline_bundle=true" >> "$GITHUB_OUTPUT"
+                ls -lh "${MODELS_DIR}"
+              else
+                echo "::warning::Release ${TARGET_TAG} 缺少部分模型文件，降级为基础校验 IPA"
+                echo "offline_bundle=false" >> "$GITHUB_OUTPUT"
+              fi
+            else
+              echo "::warning::Release ${TARGET_TAG} 不可用或 404，降级为基础校验 IPA（防止 CI 死锁）"
+              echo "offline_bundle=false" >> "$GITHUB_OUTPUT"
+            fi
+          else
+            echo "未指定 model_release_tag，构建基础校验 IPA"
+            echo "offline_bundle=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Install XcodeGen
+        run: |
+          brew install xcodegen
+          xcodegen --version
+          xcodebuild -version
+
+      - name: Generate Xcode project and build unsigned arm64 .app
+        working-directory: mobile/ios
+        run: |
+          xcodegen generate
+          BUILD_OUT_DIR="$(pwd)/build_out"
+          rm -rf "${BUILD_OUT_DIR}"
+          xcodebuild \
+            -project MahjongCopilot.xcodeproj \
+            -scheme MahjongCopilot \
+            -configuration Release \
+            -sdk iphoneos \
+            -arch arm64 \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            CONFIGURATION_BUILD_DIR="${BUILD_OUT_DIR}" \
+            build
+          ls -lh "${BUILD_OUT_DIR}/MahjongCopilot.app"
+
+      - name: Package unsigned sideloadable IPA
+        working-directory: mobile/ios
+        run: |
+          rm -rf Payload "${IPA_NAME}"
+          mkdir -p Payload
+          cp -R build_out/MahjongCopilot.app Payload/
+          zip -r -y "${IPA_NAME}" Payload
+          ls -lh "${IPA_NAME}"
+          echo "=== IPA 内部关键结构（前 40 项）==="
+          unzip -l "${IPA_NAME}" | head -n 45
+
+      - name: Upload unsigned IPA Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: MahjongCopilot-Next-ios-arm64-unsigned
+          path: mobile/ios/MahjongCopilot-Next-ios-arm64-unsigned.ipa
+          retention-days: 14
+
+      - name: Write build summary
+        working-directory: mobile/ios
+        run: |
+          IPA_SIZE="$(du -h "${IPA_NAME}" | cut -f1)"
+          {
+            echo "### iOS 无签名自签 IPA 构建完成"
+            echo "- 产物文件: \`${IPA_NAME}\`"
+            echo "- 产物模式: \`$([ "${{ steps.fetch_models.outputs.offline_bundle }}" = "true" ] && echo "离线全模型大包 (Full Offline FP16)" || echo "基础校验包 (Verify Only)")\`"
+            echo "- IPA 体积: \`${IPA_SIZE}\`"
+            echo "- 架构 / 最低系统: \`arm64 / iOS 15.0+\`"
+            echo "- 安装方式: 支持 **AltStore / SideStore / Sideloadly / 巨魔 TrollStore** 直接导入自签安装"
+          } >> "$GITHUB_STEP_SUMMARY"

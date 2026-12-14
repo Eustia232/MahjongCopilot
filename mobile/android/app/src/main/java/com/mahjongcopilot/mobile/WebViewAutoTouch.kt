@@ -16,9 +16,9 @@ import kotlin.random.Random
  * 核心特性：
  * 1. **居中最大 16:9 Letterbox 视口换算**：自动扣除 19.5:9 / 20:9 全面屏左右黑边或折叠屏上下黑边，
  *    将 `MobileConfig.Coords16x9` 逻辑坐标精确映射到 WebView 渲染像素坐标；
- * 2. **拟人化触控**：内置思考延迟、按压时长随机分布与微小落点抖动；
- * 3. **防息屏控制**：按自动托管状态动态开关 `FLAG_KEEP_SCREEN_ON`；
- * 4. **基于 `liqi` 协议的自动续局状态机**：在收到 `NotifyGameEndResult` / 大厅响应后自动推进确认结算与匹配下一局。
+ * 2. **拟人化触控**：支持动态思考延迟区间、按压时长随机分布与微小落点抖动；
+ * 3. **P0-5 吃/暗杠/加杠多候选精准点击**：严格对齐 `game/automation.py:666-674` 的候选槽位公式；
+ * 4. **防息屏控制与自动续局状态机**：按托管状态动态开关 `FLAG_KEEP_SCREEN_ON`。
  */
 class WebViewAutoTouch(
     private val activity: Activity,
@@ -56,6 +56,12 @@ class WebViewAutoTouch(
             field = value
             updateKeepScreenOn()
         }
+
+    @Volatile
+    var thinkDelayLowerMs: Long = MobileConfig.HumanTouch.MIN_THINK_DELAY_MS
+
+    @Volatile
+    var thinkDelayUpperMs: Long = MobileConfig.HumanTouch.MAX_THINK_DELAY_MS
 
     @Volatile
     var autoNextLevelIndex: Int = 2 // 默认金之间（索引见 MobileConfig.Coords16x9.LOBBY_LEVELS）
@@ -107,7 +113,7 @@ class WebViewAutoTouch(
         return (vp.offsetX + normX * vp.contentWidth) to (vp.offsetY + normY * vp.contentHeight)
     }
 
-    /** 根据 AI 策略决策调度拟人化点击（支持普通切牌、立直跟切 `reach_dahai`、鸣牌/杠/和牌） */
+    /** 根据 AI 策略决策调度拟人化点击（支持普通切牌、立直跟切、吃/暗杠/加杠多候选精准点击） */
     fun executeDecision(
         decision: PolicyOnnxRunner.PolicyDecision,
         handTiles: List<String>,
@@ -115,10 +121,9 @@ class WebViewAutoTouch(
         policyRunner: PolicyOnnxRunner
     ) {
         if (!autoPlayEnabled) return
-        val thinkDelay = rng.nextLong(
-            MobileConfig.HumanTouch.MIN_THINK_DELAY_MS,
-            MobileConfig.HumanTouch.MAX_THINK_DELAY_MS
-        )
+        val lower = thinkDelayLowerMs.coerceAtLeast(100L)
+        val upper = thinkDelayUpperMs.coerceAtLeast(lower + 50L)
+        val thinkDelay = rng.nextLong(lower, upper)
 
         when (decision.actionType) {
             "dahai" -> {
@@ -129,23 +134,47 @@ class WebViewAutoTouch(
                 val slot = policyRunner.resolveButtonSlotIndex(availableButtons, "reach")
                 val btnCoord = MobileConfig.Coords16x9.BUTTONS.getOrElse(slot) { MobileConfig.Coords16x9.BUTTONS[1] }
                 scheduleTap(btnCoord.first, btnCoord.second, thinkDelay)
-                // 立直按钮按下后，延迟跟切最优宣言牌
+                // 立直按钮按下后，延迟跟切经 libriichi 立直掩码验证的最优宣言牌
                 val followTile = decision.reachDahaiTile
                 if (!followTile.isNullOrEmpty()) {
                     scheduleDiscardTile(
                         followTile,
                         handTiles,
-                        thinkDelay + MobileConfig.HumanTouch.MIN_THINK_DELAY_MS
+                        thinkDelay + lower
                     )
                 }
             }
-            "ankan", "kakan" -> {
-                val slot = policyRunner.resolveButtonSlotIndex(availableButtons, decision.actionType)
+            "chi" -> {
+                val slot = policyRunner.resolveButtonSlotIndex(availableButtons, "chi")
                 val btnCoord = MobileConfig.Coords16x9.BUTTONS.getOrElse(slot) { MobileConfig.Coords16x9.BUTTONS[1] }
                 scheduleTap(btnCoord.first, btnCoord.second, thinkDelay)
-                // 多杠候选时补点居中候选槽位
-                val midKan = MobileConfig.Coords16x9.CANDIDATES_KAN[MobileConfig.Coords16x9.CANDIDATES_KAN.size / 2]
-                scheduleTap(midKan.first, midKan.second, thinkDelay + MobileConfig.HumanTouch.MIN_THINK_DELAY_MS)
+
+                // P0-5: 仅在存在多组合候选时二次点击对应 CANDIDATES 槽位（对齐 game/automation.py:668）
+                val count = decision.candidateCount
+                val idx = decision.candidateIndex
+                if (count > 1 && idx != null) {
+                    val slotIdx = (((-count / 2.0) + idx + 0.5) * 2.0 + 5.0).toInt()
+                        .coerceIn(0, MobileConfig.Coords16x9.CANDIDATES.lastIndex)
+                    val candCoord = MobileConfig.Coords16x9.CANDIDATES[slotIdx]
+                    val chooseDelay = (count * rng.nextLong(450L, 900L)).coerceIn(500L, 2600L)
+                    scheduleTap(candCoord.first, candCoord.second, thinkDelay + chooseDelay)
+                }
+            }
+            "ankan", "kakan" -> {
+                val slot = resolveKanButtonSlot(availableButtons, decision.actionType, policyRunner)
+                val btnCoord = MobileConfig.Coords16x9.BUTTONS.getOrElse(slot) { MobileConfig.Coords16x9.BUTTONS[1] }
+                scheduleTap(btnCoord.first, btnCoord.second, thinkDelay)
+
+                // P0-5: 仅在存在多杠候选时二次点击对应 CANDIDATES_KAN 槽位（对齐 game/automation.py:672）
+                val count = decision.candidateCount
+                val idx = decision.candidateIndex
+                if (count > 1 && idx != null) {
+                    val slotIdx = (((-count / 2.0) + idx + 0.5) * 2.0 + 3.0).toInt()
+                        .coerceIn(0, MobileConfig.Coords16x9.CANDIDATES_KAN.lastIndex)
+                    val kanCoord = MobileConfig.Coords16x9.CANDIDATES_KAN[slotIdx]
+                    val chooseDelay = (count * rng.nextLong(450L, 900L)).coerceIn(500L, 2400L)
+                    scheduleTap(kanCoord.first, kanCoord.second, thinkDelay + chooseDelay)
+                }
             }
             else -> {
                 val slot = policyRunner.resolveButtonSlotIndex(availableButtons, decision.actionType)
@@ -153,6 +182,16 @@ class WebViewAutoTouch(
                 scheduleTap(btnCoord.first, btnCoord.second, thinkDelay)
             }
         }
+    }
+
+    /** 暗杠与加杠在雀魂 UI 中共用同一个「杠」按钮，合并去重后计算槽位避免偏位 */
+    private fun resolveKanButtonSlot(
+        availableButtons: List<String>,
+        targetAction: String,
+        policyRunner: PolicyOnnxRunner
+    ): Int {
+        val merged = availableButtons.map { if (it == "ankan" || it == "kakan") targetAction else it }.distinct()
+        return policyRunner.resolveButtonSlotIndex(merged, targetAction)
     }
 
     /** 协议状态机回调：由 `LiqiDecoder` 驱动大厅与结算自动续局 */

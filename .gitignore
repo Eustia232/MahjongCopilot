@@ -37,3 +37,10 @@ mobile/android/app/src/main/jniLibs/
 *.onnx
 *.apk
 
+
+mobile/ios/rust-ios/target/
+mobile/ios/build_out/
+mobile/ios/Payload/
+mobile/ios/*.xcodeproj/
+*.ipa
+

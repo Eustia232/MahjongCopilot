@@ -1,6 +1,8 @@
 package com.mahjongcopilot.mobile
 
 import android.annotation.SuppressLint
+import android.content.Context
+import android.content.SharedPreferences
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
@@ -8,6 +10,7 @@ import android.util.Log
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
+import android.view.ViewConfiguration
 import android.view.ViewGroup
 import android.webkit.JavascriptInterface
 import android.webkit.WebChromeClient
@@ -15,6 +18,7 @@ import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.FrameLayout
+import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.view.WindowCompat
@@ -34,28 +38,44 @@ import kotlin.math.abs
  * 界面层级架构：
  * 1. **底层全屏游戏 WebView**：加载雀魂页面，并在首包前通过 `WebViewCompat.addDocumentStartJavaScript()`
  *    注入 `assets/liqi_ws_hook.js`，实现严格单调序号 FIFO 保序抓包；
- * 2. **右侧可上下拖动半透明悬浮小药丸**：不遮挡手牌与鸣牌区，点击展开右侧控制台抽屉；
- * 3. **右侧滑出抽屉 + 半透明空白遮罩**：抽屉内嵌同一套仓库共享前端 `assets/web/index.html`，
- *    注入 `window.AndroidBridge`（对齐契约第 5 节），支持右滑或点击空白遮罩快速收起。
+ * 2. **右侧可上下拖动半透明悬浮小药丸**：高 DPI 防抖动阈值 + 明确 elevation + 按下态反馈，轻点展开右侧抽屉；
+ * 3. **右侧滑出抽屉 + 半透明空白遮罩**：自定义 `SwipeCloseDrawerLayout` 拦截明显水平右滑收起，
+ *    顶部附带滑动把手条，抽屉内嵌仓库共享前端 `assets/web/index.html` 与 `window.AndroidBridge`；
+ * 4. **零 ANR 异步模型加载 + 不可变线程安全状态快照 + 全事件实时 BeliefNet 读牌雷达**。
  */
 class MainActivity : AppCompatActivity() {
 
+    /** P1-2: 不可变运行时对局快照，消除 inferenceExecutor 与 WebView JavaBridge 线程数据竞争 */
+    private data class RuntimeSnapshot(
+        val handTiles: List<String> = emptyList(),
+        val roundMeta: LiqiDecoder.RoundMeta = LiqiDecoder.RoundMeta(),
+        val summaryJson: JSONObject? = null,
+        val decision: PolicyOnnxRunner.PolicyDecision? = null,
+        val beliefJson: JSONObject? = null
+    )
+
+    private lateinit var prefs: SharedPreferences
     private lateinit var rootContainer: FrameLayout
     private lateinit var gameWebView: WebView
     private lateinit var scrimView: View
-    private lateinit var drawerContainer: FrameLayout
+    private lateinit var drawerContainer: SwipeCloseDrawerLayout
     private lateinit var panelWebView: WebView
     private lateinit var floatingPill: TextView
 
     private lateinit var liqiDecoder: LiqiDecoder
-    private lateinit var beliefRunner: BeliefOnnxRunner
-    private lateinit var policyRunner: PolicyOnnxRunner
     private lateinit var autoTouch: WebViewAutoTouch
+
+    // P1-1: 后台单线程异步初始化双 ONNX 模型，避免主线程阻塞 ANR
+    private val modelLoadExecutor = Executors.newSingleThreadExecutor()
+    private val beliefRunnerRef = AtomicReference<BeliefOnnxRunner?>(null)
+    private val policyRunnerRef = AtomicReference<PolicyOnnxRunner?>(null)
+    @Volatile private var botLoading: Boolean = true
 
     private var encoder: NativeEncoder? = null
     private val inferenceExecutor = Executors.newSingleThreadExecutor()
 
-    // 端侧 UI 偏好与实时状态快照（供 `window.AndroidBridge.getStateJson()` 零阻塞读取）
+    // P1-2: 线程安全状态快照与 UI 偏好
+    private val runtimeSnapshot = AtomicReference(RuntimeSnapshot())
     private val stateSnapshot = AtomicReference<String>(buildInitialStateJson())
     @Volatile private var uiTheme: String = "linear"
     @Volatile private var uiColorMode: String = "dark"
@@ -64,25 +84,28 @@ class MainActivity : AppCompatActivity() {
     @Volatile private var enableBeliefRadar: Boolean = true
     @Volatile private var enableBeliefOverlay: Boolean = true
     @Volatile private var overlayFollowTheme: Boolean = false
+    @Volatile private var drawerOpen: Boolean = false
 
-    private var lastBeliefJson: JSONObject? = null
-    private var lastDecision: PolicyOnnxRunner.PolicyDecision? = null
-    private var lastHandTiles: List<String> = emptyList()
-    private var lastSummaryJson: JSONObject? = null
-    private var drawerOpen: Boolean = false
+    private var drawerWidthPx: Int = 0
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableImmersiveFullscreen()
 
+        prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        loadPersistedSettings()
+
         liqiDecoder = LiqiDecoder(applicationContext)
-        beliefRunner = BeliefOnnxRunner(applicationContext)
-        policyRunner = PolicyOnnxRunner(applicationContext)
         encoder = NativeEncoder(seat = 0)
 
         buildUiHierarchy()
-        autoTouch = WebViewAutoTouch(this, gameWebView)
+        autoTouch = WebViewAutoTouch(this, gameWebView).apply {
+            applyPersistedAutoTouchSettings(this)
+        }
         refreshStateSnapshot()
+
+        // P1-1: 异步加载双 ONNX 模型（cacheDir 路径加载防 OOM），加载完无缝刷新 UI 状态
+        startAsyncModelLoading()
 
         setupGameWebView()
         setupPanelWebView()
@@ -90,13 +113,38 @@ class MainActivity : AppCompatActivity() {
 
     override fun onDestroy() {
         autoTouch.cancelAllPending()
+        modelLoadExecutor.shutdownNow()
         inferenceExecutor.shutdownNow()
         encoder?.close()
-        beliefRunner.close()
-        policyRunner.close()
+        beliefRunnerRef.getAndSet(null)?.close()
+        policyRunnerRef.getAndSet(null)?.close()
         gameWebView.destroy()
         panelWebView.destroy()
         super.onDestroy()
+    }
+
+    private fun startAsyncModelLoading() {
+        botLoading = true
+        refreshStateSnapshot()
+        val appCtx = applicationContext
+        modelLoadExecutor.execute {
+            try {
+                Log.i(TAG, "后台开始加载 BeliefNet 与 Policy ONNX 模型...")
+                val belief = BeliefOnnxRunner(appCtx)
+                beliefRunnerRef.set(belief)
+                val policy = PolicyOnnxRunner(appCtx)
+                policyRunnerRef.set(policy)
+                Log.i(
+                    TAG,
+                    "后台模型加载完成: belief=${belief.isAvailable}, policy=${policy.isAvailable}"
+                )
+            } catch (e: Exception) {
+                Log.e(TAG, "后台模型加载异常: ${e.message}")
+            } finally {
+                botLoading = false
+                refreshStateSnapshot()
+            }
+        }
     }
 
     private fun enableImmersiveFullscreen() {
@@ -124,10 +172,12 @@ class MainActivity : AppCompatActivity() {
             )
         )
 
-        // 2. 抽屉空白区遮罩（点击收起抽屉）
+        // 2. 抽屉空白区遮罩（点击收起抽屉，明确高 elevation 防止被游戏 WebView 遮挡）
         scrimView = View(this).apply {
             setBackgroundColor(Color.parseColor("#66000000"))
             visibility = View.GONE
+            elevation = dp(24).toFloat()
+            isClickable = true
             setOnClickListener { setDrawerVisible(false) }
         }
         rootContainer.addView(
@@ -138,53 +188,107 @@ class MainActivity : AppCompatActivity() {
             )
         )
 
-        // 3. 右侧控制台抽屉（加载共享 `assets/web/index.html`）
+        // 3. 右侧控制台抽屉（响应式宽度，横竖屏均不溢出；支持水平右滑收起与顶部把手条）
         val screenWidth = resources.displayMetrics.widthPixels
-        val drawerWidth = maxOf(
-            (screenWidth * MobileConfig.OverlayUi.DRAWER_WIDTH_RATIO).toInt(),
-            dp(MobileConfig.OverlayUi.DRAWER_MIN_WIDTH_DP)
-        ).coerceAtMost((screenWidth * 0.85f).toInt())
+        drawerWidthPx = minOf(
+            dp(MobileConfig.OverlayUi.DRAWER_MIN_WIDTH_DP),
+            (screenWidth * 0.82f).toInt()
+        ).coerceAtLeast(dp(260))
 
-        drawerContainer = FrameLayout(this).apply {
+        drawerContainer = SwipeCloseDrawerLayout(this).apply {
             setBackgroundColor(Color.parseColor("#EE14161D"))
             visibility = View.GONE
-            elevation = dp(12).toFloat()
+            elevation = dp(32).toFloat()
+            onSwipeClose = { setDrawerVisible(false) }
         }
+
+        val drawerContent = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+
+        // P1-4: 抽屉顶部精致滑动把手条（轻点或右滑均可收起）
+        val handleBar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(12), dp(6), dp(12), dp(6))
+            setBackgroundColor(Color.parseColor("#FF1B1F2A"))
+            isClickable = true
+            isFocusable = true
+            setOnClickListener { setDrawerVisible(false) }
+        }
+        val handlePill = View(this).apply {
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = dp(3).toFloat()
+                setColor(Color.parseColor("#88A8B5CC"))
+            }
+        }
+        val handleLabel = TextView(this).apply {
+            text = "  右滑或点此收起控制台 ❯"
+            textSize = 11f
+            setTextColor(Color.parseColor("#B8C4DC"))
+        }
+        handleBar.addView(handlePill, LinearLayout.LayoutParams(dp(28), dp(4)))
+        handleBar.addView(
+            handleLabel,
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+        )
+        drawerContent.addView(
+            handleBar,
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+        )
+
         panelWebView = WebView(this).apply {
             setBackgroundColor(Color.TRANSPARENT)
         }
-        drawerContainer.addView(
+        drawerContent.addView(
             panelWebView,
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                0,
+                1f
+            )
+        )
+
+        drawerContainer.addView(
+            drawerContent,
             FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT
             )
         )
-        installDrawerRightSwipeToClose(drawerContainer)
 
         rootContainer.addView(
             drawerContainer,
-            FrameLayout.LayoutParams(drawerWidth, ViewGroup.LayoutParams.MATCH_PARENT, Gravity.END)
+            FrameLayout.LayoutParams(drawerWidthPx, ViewGroup.LayoutParams.MATCH_PARENT, Gravity.END)
         )
 
-        // 4. 侧边常驻可上下拖动半透明悬浮小药丸
+        // 4. P0-6: 侧边常驻可上下拖动半透明悬浮小药丸（高 elevation + 可点击 + 明确描边与按压反馈）
         floatingPill = TextView(this).apply {
             text = "AI"
-            textSize = 13f
+            textSize = 14f
             setTextColor(Color.WHITE)
             gravity = Gravity.CENTER
             alpha = MobileConfig.OverlayUi.PILL_ALPHA
-            elevation = dp(14).toFloat()
+            elevation = dp(36).toFloat()
+            isClickable = true
+            isFocusable = true
             background = GradientDrawable().apply {
                 shape = GradientDrawable.RECTANGLE
                 cornerRadii = floatArrayOf(
-                    dp(20).toFloat(), dp(20).toFloat(),
+                    dp(22).toFloat(), dp(22).toFloat(),
                     0f, 0f,
                     0f, 0f,
-                    dp(20).toFloat(), dp(20).toFloat()
+                    dp(22).toFloat(), dp(22).toFloat()
                 )
-                setColor(Color.parseColor("#CC1E2430"))
-                setStroke(dp(1), Color.parseColor("#668AB4F8"))
+                setColor(Color.parseColor("#DD1E2636"))
+                setStroke(dp(1) + 1, Color.parseColor("#AA8AB4F8"))
             }
         }
         val pillLp = FrameLayout.LayoutParams(
@@ -194,37 +298,63 @@ class MainActivity : AppCompatActivity() {
         )
         installPillDragAndTap(floatingPill)
         rootContainer.addView(floatingPill, pillLp)
+        floatingPill.bringToFront()
 
         setContentView(rootContainer)
     }
 
-    /** 悬浮小药丸：支持垂直拖动调整贴边高度，轻点展开/收起右侧抽屉 */
+    /**
+     * P0-6: 悬浮小药丸触控处理
+     * - 采用 `maxOf(ViewConfiguration.scaledTouchSlop, dp(16))` 兼容高 DPI 真机点击抖动；
+     * - 提供按下态高亮反馈（`alpha = 0.78f -> 1.0f`）；
+     * - 未超拖动阈值时显式调用 `performClick()` 展开右侧控制台抽屉。
+     */
     @SuppressLint("ClickableViewAccessibility")
     private fun installPillDragAndTap(pill: View) {
+        var downRawX = 0f
         var downRawY = 0f
         var startTranslationY = 0f
         var moved = false
-        val touchSlop = dp(8)
+        val systemSlop = ViewConfiguration.get(this).scaledTouchSlop
+        val effectiveSlop = maxOf(systemSlop, dp(16))
+
+        pill.setOnClickListener {
+            Log.i(TAG, "点击悬浮小药丸 -> 切换抽屉 drawerOpen=$drawerOpen -> ${!drawerOpen}")
+            setDrawerVisible(!drawerOpen)
+        }
 
         pill.setOnTouchListener { v, event ->
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
+                    downRawX = event.rawX
                     downRawY = event.rawY
                     startTranslationY = v.translationY
                     moved = false
+                    v.alpha = 1.0f
+                    v.parent?.requestDisallowInterceptTouchEvent(true)
                     true
                 }
                 MotionEvent.ACTION_MOVE -> {
+                    val dx = event.rawX - downRawX
                     val dy = event.rawY - downRawY
-                    if (abs(dy) > touchSlop) moved = true
-                    val maxOffset = (rootContainer.height / 2f - v.height).coerceAtLeast(0f)
-                    v.translationY = (startTranslationY + dy).coerceIn(-maxOffset, maxOffset)
+                    if (abs(dx) > effectiveSlop || abs(dy) > effectiveSlop) {
+                        moved = true
+                    }
+                    if (moved) {
+                        val maxOffset = (rootContainer.height / 2f - v.height).coerceAtLeast(0f)
+                        v.translationY = (startTranslationY + dy).coerceIn(-maxOffset, maxOffset)
+                    }
                     true
                 }
                 MotionEvent.ACTION_UP -> {
+                    v.alpha = MobileConfig.OverlayUi.PILL_ALPHA
                     if (!moved) {
-                        setDrawerVisible(!drawerOpen)
+                        v.performClick()
                     }
+                    true
+                }
+                MotionEvent.ACTION_CANCEL -> {
+                    v.alpha = MobileConfig.OverlayUi.PILL_ALPHA
                     true
                 }
                 else -> false
@@ -232,31 +362,100 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    /** 抽屉右滑手势收起 */
-    @SuppressLint("ClickableViewAccessibility")
-    private fun installDrawerRightSwipeToClose(drawer: ViewGroup) {
-        var downX = 0f
-        val thresholdPx = dp(MobileConfig.OverlayUi.SWIPE_CLOSE_THRESHOLD_DP)
-        drawer.setOnTouchListener { _, event ->
-            when (event.actionMasked) {
-                MotionEvent.ACTION_DOWN -> downX = event.rawX
-                MotionEvent.ACTION_UP -> {
-                    if (event.rawX - downX > thresholdPx) {
-                        setDrawerVisible(false)
-                    }
-                }
-            }
-            false
+    /** P0-6: 展开/收起右侧抽屉（显式 bringToFront + 复位 translationX + 平滑动画 + 日志埋点） */
+    private fun setDrawerVisible(visible: Boolean) {
+        drawerOpen = visible
+        Log.i(TAG, "setDrawerVisible(visible=$visible, drawerWidthPx=$drawerWidthPx)")
+        drawerContainer.animate().cancel()
+
+        if (visible) {
+            refreshStateSnapshot()
+            scrimView.visibility = View.VISIBLE
+            drawerContainer.visibility = View.VISIBLE
+            floatingPill.visibility = View.GONE
+
+            // 显式置顶并复位位移，杜绝硬件加速 WebView 遮挡或残余 translationX 卡死
+            scrimView.bringToFront()
+            drawerContainer.bringToFront()
+            drawerContainer.translationX = drawerWidthPx.toFloat()
+            drawerContainer.requestLayout()
+            drawerContainer.animate()
+                .translationX(0f)
+                .setDuration(180L)
+                .withEndAction { drawerContainer.translationX = 0f }
+                .start()
+        } else {
+            scrimView.visibility = View.GONE
+            drawerContainer.translationX = 0f
+            drawerContainer.visibility = View.GONE
+            floatingPill.visibility = View.VISIBLE
+            floatingPill.bringToFront()
         }
     }
 
-    private fun setDrawerVisible(visible: Boolean) {
-        drawerOpen = visible
-        scrimView.visibility = if (visible) View.VISIBLE else View.GONE
-        drawerContainer.visibility = if (visible) View.VISIBLE else View.GONE
-        floatingPill.visibility = if (visible) View.GONE else View.VISIBLE
-        if (visible) {
-            refreshStateSnapshot()
+    /**
+     * P1-4: 支持水平右滑拦截收起的抽屉容器
+     * 仅在明确水平右滑（`dx > touchSlop && dx > abs(dy) * 1.5f`）时拦截事件，
+     * 不干扰内部 `panelWebView` 纵向滚动与手牌横向滑动。
+     */
+    private class SwipeCloseDrawerLayout(context: Context) : FrameLayout(context) {
+        var onSwipeClose: (() -> Unit)? = null
+
+        private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
+        private val closeThreshold = (MobileConfig.OverlayUi.SWIPE_CLOSE_THRESHOLD_DP * context.resources.displayMetrics.density)
+        private var downX = 0f
+        private var downY = 0f
+        private var intercepting = false
+
+        override fun onInterceptTouchEvent(ev: MotionEvent): Boolean {
+            when (ev.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    downX = ev.rawX
+                    downY = ev.rawY
+                    intercepting = false
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    val dx = ev.rawX - downX
+                    val dy = ev.rawY - downY
+                    if (dx > touchSlop && dx > abs(dy) * 1.5f) {
+                        intercepting = true
+                        return true
+                    }
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    intercepting = false
+                }
+            }
+            return super.onInterceptTouchEvent(ev)
+        }
+
+        @SuppressLint("ClickableViewAccessibility")
+        override fun onTouchEvent(event: MotionEvent): Boolean {
+            if (!intercepting) return super.onTouchEvent(event)
+            when (event.actionMasked) {
+                MotionEvent.ACTION_MOVE -> {
+                    val dx = (event.rawX - downX).coerceAtLeast(0f)
+                    translationX = dx
+                    return true
+                }
+                MotionEvent.ACTION_UP -> {
+                    val dx = event.rawX - downX
+                    intercepting = false
+                    if (dx > closeThreshold) {
+                        translationX = 0f
+                        onSwipeClose?.invoke()
+                    } else {
+                        animate().translationX(0f).setDuration(120L).start()
+                    }
+                    return true
+                }
+                MotionEvent.ACTION_CANCEL -> {
+                    intercepting = false
+                    animate().translationX(0f).setDuration(120L).start()
+                    return true
+                }
+            }
+            return super.onTouchEvent(event)
         }
     }
 
@@ -293,14 +492,18 @@ class MainActivity : AppCompatActivity() {
     }
 
     @SuppressLint("SetJavaScriptEnabled")
+    @Suppress("DEPRECATION")
     private fun setupPanelWebView() {
         panelWebView.settings.apply {
             javaScriptEnabled = true
             domStorageEnabled = true
             allowFileAccess = true
+            allowContentAccess = true
             allowFileAccessFromFileURLs = true
+            allowUniversalAccessFromFileURLs = true
         }
         panelWebView.webViewClient = WebViewClient()
+        panelWebView.webChromeClient = WebChromeClient()
         panelWebView.addJavascriptInterface(AndroidUiBridge(), "AndroidBridge")
         panelWebView.loadUrl(MobileConfig.CONTROL_PANEL_ASSET_URL)
     }
@@ -328,8 +531,12 @@ class MainActivity : AppCompatActivity() {
             autoTouch.onLifecycleHint(hint)
         }
 
-        decoded.handTilesSnapshot?.let { snapshot ->
-            if (snapshot.isNotEmpty()) lastHandTiles = snapshot
+        var prev = runtimeSnapshot.get()
+        val updatedHand = decoded.handTilesSnapshot?.takeIf { it.isNotEmpty() } ?: prev.handTiles
+        val updatedMeta = decoded.roundMetaSnapshot ?: prev.roundMeta
+        if (updatedHand !== prev.handTiles || updatedMeta !== prev.roundMeta) {
+            prev = prev.copy(handTiles = updatedHand, roundMeta = updatedMeta)
+            runtimeSnapshot.set(prev)
         }
 
         val activeEncoder = encoder ?: return
@@ -340,41 +547,59 @@ class MainActivity : AppCompatActivity() {
         }
 
         if (lastUpdate != null && lastUpdate.optBoolean("ok", false)) {
-            lastSummaryJson = lastUpdate
+            // P1-3: 任意有效 4P 对局事件（即便 can_act == false，如对手摸切/立直/副露）均实时刷新 BeliefNet
+            var newBelief = prev.beliefJson
+            val beliefRunner = beliefRunnerRef.get()
+            if (enableBeliefRadar && beliefRunner != null && beliefRunner.isAvailable) {
+                val obs = activeEncoder.encodeObs(atKanSelect = false)
+                if (obs != null) {
+                    val riichiArr = lastUpdate.optJSONArray("riichi_declared")
+                    val oppRiichi = booleanArrayOf(
+                        riichiArr?.optBoolean(1, false) ?: false,
+                        riichiArr?.optBoolean(2, false) ?: false,
+                        riichiArr?.optBoolean(3, false) ?: false
+                    )
+                    newBelief = beliefRunner.inferBeliefJson(obs, oppRiichi, updatedHand)
+                }
+            }
+
+            var newDecision = prev.decision
             val canAct = lastUpdate.optBoolean("can_act", false)
             if (canAct) {
-                runEndToEndInference(activeEncoder, lastUpdate)
+                val policyRunner = policyRunnerRef.get()
+                if (policyRunner != null && policyRunner.isAvailable) {
+                    val canAnkan = lastUpdate.optBoolean("can_ankan", false)
+                    val canKakan = lastUpdate.optBoolean("can_kakan", false)
+                    val canDaiminkan = lastUpdate.optBoolean("can_daiminkan", false)
+                    val decision = policyRunner.decide(
+                        encoder = activeEncoder,
+                        canAnkan = canAnkan,
+                        canKakan = canKakan,
+                        canDaiminkan = canDaiminkan,
+                        operationCandidates = decoded.operationCandidates,
+                        lastDiscardTile = decoded.lastDiscardTile
+                    )
+                    newDecision = decision
+
+                    if (decision != null && autoTouch.autoPlayEnabled) {
+                        val buttons = collectAvailableButtons(lastUpdate)
+                        autoTouch.executeDecision(decision, updatedHand, buttons, policyRunner)
+                    }
+                }
             }
+
+            runtimeSnapshot.set(
+                RuntimeSnapshot(
+                    handTiles = updatedHand,
+                    roundMeta = updatedMeta,
+                    summaryJson = lastUpdate,
+                    decision = newDecision,
+                    beliefJson = newBelief
+                )
+            )
             refreshStateSnapshot()
         } else if (decoded.lifecycleHint != null) {
             refreshStateSnapshot()
-        }
-    }
-
-    /** 端侧闭环推理：BeliefNet 旁路雷达 + ZC211 Policy 决策 + 拟人触控 */
-    private fun runEndToEndInference(activeEncoder: NativeEncoder, summary: JSONObject) {
-        val obs = activeEncoder.encodeObs(atKanSelect = false)
-        if (obs != null && enableBeliefRadar && beliefRunner.isAvailable) {
-            val riichiArr = summary.optJSONArray("riichi_declared")
-            val oppRiichi = booleanArrayOf(
-                riichiArr?.optBoolean(1, false) ?: false,
-                riichiArr?.optBoolean(2, false) ?: false,
-                riichiArr?.optBoolean(3, false) ?: false
-            )
-            lastBeliefJson = beliefRunner.inferBeliefJson(obs, oppRiichi, lastHandTiles)
-        }
-
-        if (policyRunner.isAvailable) {
-            val canAnkan = summary.optBoolean("can_ankan", false)
-            val canKakan = summary.optBoolean("can_kakan", false)
-            val canDaiminkan = summary.optBoolean("can_daiminkan", false)
-            val decision = policyRunner.decide(activeEncoder, canAnkan, canKakan, canDaiminkan)
-            lastDecision = decision
-
-            if (decision != null && autoTouch.autoPlayEnabled) {
-                val buttons = collectAvailableButtons(summary)
-                autoTouch.executeDecision(decision, lastHandTiles, buttons, policyRunner)
-            }
         }
     }
 
@@ -407,22 +632,50 @@ class MainActivity : AppCompatActivity() {
             when (action) {
                 "set_theme" -> {
                     val v = payload.optString("value", uiTheme)
-                    if (v in setOf("linear", "wa", "native")) uiTheme = v
+                    if (v in setOf("linear", "wa", "native")) {
+                        uiTheme = v
+                        persistSettings()
+                    }
                 }
                 "set_color_mode" -> {
                     val v = payload.optString("value", uiColorMode)
-                    if (v in setOf("dark", "light", "auto")) uiColorMode = v
+                    if (v in setOf("dark", "light", "auto")) {
+                        uiColorMode = v
+                        persistSettings()
+                    }
                 }
-                "toggle_tooltips" -> uiShowTooltips = payload.optBoolean("value", !uiShowTooltips)
-                "toggle_overlay" -> enableOverlay = payload.optBoolean("value", !enableOverlay)
-                "toggle_belief_radar" -> enableBeliefRadar = payload.optBoolean("value", !enableBeliefRadar)
-                "toggle_belief_overlay" -> enableBeliefOverlay = payload.optBoolean("value", !enableBeliefOverlay)
-                "toggle_overlay_follow_theme" -> overlayFollowTheme = payload.optBoolean("value", !overlayFollowTheme)
+                "toggle_tooltips" -> {
+                    uiShowTooltips = payload.optBoolean("value", !uiShowTooltips)
+                    persistSettings()
+                }
+                "toggle_overlay" -> {
+                    enableOverlay = payload.optBoolean("value", !enableOverlay)
+                    persistSettings()
+                }
+                "toggle_belief_radar" -> {
+                    enableBeliefRadar = payload.optBoolean("value", !enableBeliefRadar)
+                    persistSettings()
+                }
+                "toggle_belief_overlay" -> {
+                    enableBeliefOverlay = payload.optBoolean("value", !enableBeliefOverlay)
+                    persistSettings()
+                }
+                "toggle_overlay_follow_theme" -> {
+                    overlayFollowTheme = payload.optBoolean("value", !overlayFollowTheme)
+                    persistSettings()
+                }
                 "toggle_automation", "toggle_auto_play", "auto_play" -> {
                     autoTouch.autoPlayEnabled = payload.optBoolean("value", !autoTouch.autoPlayEnabled)
+                    persistSettings()
                 }
                 "toggle_autojoin", "toggle_auto_next", "auto_join" -> {
                     autoTouch.autoNextEnabled = payload.optBoolean("value", !autoTouch.autoNextEnabled)
+                    persistSettings()
+                }
+                // P1-3: 补齐 save_settings 批量保存并持久化用户修改的开关、延迟与主题设置
+                "save_settings" -> {
+                    applySettingsPayload(payload)
+                    persistSettings()
                 }
                 "close_drawer" -> runOnUiThread { setDrawerVisible(false) }
                 "reload_game" -> runOnUiThread { gameWebView.reload() }
@@ -436,16 +689,88 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun applySettingsPayload(payload: JSONObject) {
+        val data = payload.optJSONObject("settings") ?: payload
+        data.optString("ui_theme", "").takeIf { it in setOf("linear", "wa", "native") }?.let { uiTheme = it }
+        data.optString("ui_color_mode", "").takeIf { it in setOf("dark", "light", "auto") }?.let { uiColorMode = it }
+        if (data.has("ui_show_tooltips")) uiShowTooltips = data.optBoolean("ui_show_tooltips", uiShowTooltips)
+        if (data.has("enable_overlay")) enableOverlay = data.optBoolean("enable_overlay", enableOverlay)
+        if (data.has("enable_belief_radar")) enableBeliefRadar = data.optBoolean("enable_belief_radar", enableBeliefRadar)
+        if (data.has("enable_belief_overlay")) enableBeliefOverlay = data.optBoolean("enable_belief_overlay", enableBeliefOverlay)
+        if (data.has("overlay_follow_theme")) overlayFollowTheme = data.optBoolean("overlay_follow_theme", overlayFollowTheme)
+        if (data.has("enable_automation")) autoTouch.autoPlayEnabled = data.optBoolean("enable_automation", autoTouch.autoPlayEnabled)
+        if (data.has("auto_play")) autoTouch.autoPlayEnabled = data.optBoolean("auto_play", autoTouch.autoPlayEnabled)
+        if (data.has("auto_join_game")) autoTouch.autoNextEnabled = data.optBoolean("auto_join_game", autoTouch.autoNextEnabled)
+        if (data.has("auto_join")) autoTouch.autoNextEnabled = data.optBoolean("auto_join", autoTouch.autoNextEnabled)
+        if (data.has("delay_random_lower")) {
+            val sec = data.optDouble("delay_random_lower", autoTouch.thinkDelayLowerMs / 1000.0)
+            if (sec.isFinite() && sec >= 0.1) {
+                autoTouch.thinkDelayLowerMs = (sec * 1000.0).toLong().coerceIn(100L, 10_000L)
+            }
+        }
+        if (data.has("delay_random_upper")) {
+            val sec = data.optDouble("delay_random_upper", autoTouch.thinkDelayUpperMs / 1000.0)
+            if (sec.isFinite() && sec >= 0.1) {
+                autoTouch.thinkDelayUpperMs = (sec * 1000.0).toLong().coerceIn(autoTouch.thinkDelayLowerMs + 50L, 15_000L)
+            }
+        }
+    }
+
+    private fun loadPersistedSettings() {
+        uiTheme = prefs.getString("ui_theme", "linear") ?: "linear"
+        uiColorMode = prefs.getString("ui_color_mode", "dark") ?: "dark"
+        uiShowTooltips = prefs.getBoolean("ui_show_tooltips", false)
+        enableOverlay = prefs.getBoolean("enable_overlay", true)
+        enableBeliefRadar = prefs.getBoolean("enable_belief_radar", true)
+        enableBeliefOverlay = prefs.getBoolean("enable_belief_overlay", true)
+        overlayFollowTheme = prefs.getBoolean("overlay_follow_theme", false)
+    }
+
+    private fun applyPersistedAutoTouchSettings(touch: WebViewAutoTouch) {
+        touch.autoPlayEnabled = prefs.getBoolean("auto_play", false)
+        touch.autoNextEnabled = prefs.getBoolean("auto_join", false)
+        touch.thinkDelayLowerMs = prefs.getLong("delay_lower_ms", MobileConfig.HumanTouch.MIN_THINK_DELAY_MS)
+        touch.thinkDelayUpperMs = prefs.getLong("delay_upper_ms", MobileConfig.HumanTouch.MAX_THINK_DELAY_MS)
+    }
+
+    private fun persistSettings() {
+        prefs.edit()
+            .putString("ui_theme", uiTheme)
+            .putString("ui_color_mode", uiColorMode)
+            .putBoolean("ui_show_tooltips", uiShowTooltips)
+            .putBoolean("enable_overlay", enableOverlay)
+            .putBoolean("enable_belief_radar", enableBeliefRadar)
+            .putBoolean("enable_belief_overlay", enableBeliefOverlay)
+            .putBoolean("overlay_follow_theme", overlayFollowTheme)
+            .putBoolean("auto_play", autoTouch.autoPlayEnabled)
+            .putBoolean("auto_join", autoTouch.autoNextEnabled)
+            .putLong("delay_lower_ms", autoTouch.thinkDelayLowerMs)
+            .putLong("delay_upper_ms", autoTouch.thinkDelayUpperMs)
+            .apply()
+    }
+
     private fun refreshStateSnapshot() {
-        val inGame = autoTouch.stage == WebViewAutoTouch.AutoNextStage.IN_GAME || lastHandTiles.isNotEmpty()
+        val snap = runtimeSnapshot.get()
+        val policyAvail = policyRunnerRef.get()?.isAvailable == true
+        val beliefAvail = beliefRunnerRef.get()?.isAvailable == true
+        val loading = botLoading
+        val inGame = autoTouch.stage == WebViewAutoTouch.AutoNextStage.IN_GAME || snap.handTiles.isNotEmpty()
+
         val state = JSONObject().apply {
             // 与 `gui/web_ui.py::build_state_snapshot()` 严格同构的 status/settings/game/reaction 字段
             put("status", JSONObject().apply {
                 put("mitm_running", true)
-                put("bot_created", policyRunner.isAvailable)
-                put("bot_loading", false)
+                put("bot_created", policyAvail)
+                put("bot_loading", loading)
                 put("bot_modes", JSONArray(listOf("4P")))
-                put("bot_info", if (policyRunner.isAvailable) "ZC211-B+1-S3 (ORT)" else "Verify-Only (No Model)")
+                put(
+                    "bot_info",
+                    when {
+                        loading -> "Loading ONNX Models..."
+                        policyAvail -> "ZC211-B+1-S3 (ORT)"
+                        else -> "Verify-Only (No Model)"
+                    }
+                )
                 put("browser_running", true)
                 put("client_type", "ANDROID_WEBVIEW")
                 put("in_game", inGame)
@@ -468,13 +793,13 @@ class MainActivity : AppCompatActivity() {
                 put("auto_join", autoTouch.autoNextEnabled)
                 put("mitm_port", 0)
                 put("model_file", "zc211_bplus1_S3_fp16.onnx")
-                put("delay_random_lower", MobileConfig.HumanTouch.MIN_THINK_DELAY_MS / 1000.0)
-                put("delay_random_upper", MobileConfig.HumanTouch.MAX_THINK_DELAY_MS / 1000.0)
+                put("delay_random_lower", autoTouch.thinkDelayLowerMs / 1000.0)
+                put("delay_random_upper", autoTouch.thinkDelayUpperMs / 1000.0)
             })
             put("models", JSONArray().apply {
                 put(JSONObject().apply {
                     put("name", "zc211_bplus1_S3_fp16.onnx")
-                    put("badge", if (policyRunner.isAvailable) "ORT" else "NONE")
+                    put("badge", if (policyAvail) "ORT" else if (loading) "LOAD" else "NONE")
                     put("size_mb", 21.0)
                 })
             })
@@ -488,49 +813,56 @@ class MainActivity : AppCompatActivity() {
                         put("browser_control", true)
                         put("overlay", true)
                         put("proxinject", false)
-                        put("belief_radar", beliefRunner.isAvailable)
-                        put("policy_model", policyRunner.isAvailable)
+                        put("belief_radar", beliefAvail)
+                        put("policy_model", policyAvail)
                         put("native_encoder", NativeEncoder.isNativeLoaded)
                     })
                 })
             })
-            put("game", buildGameJson())
-            put("reaction", buildReactionJson())
-            put("belief", if (enableBeliefRadar && lastBeliefJson != null) lastBeliefJson else JSONObject.NULL)
+            put("game", buildGameJson(snap))
+            put("reaction", buildReactionJson(snap))
+            put("belief", if (enableBeliefRadar && snap.beliefJson != null) snap.beliefJson else JSONObject.NULL)
             // 保留旧字段兼容外部探测
-            put("hand", JSONArray(lastHandTiles))
-            put("decision", buildDecisionJson())
+            put("hand", JSONArray(snap.handTiles))
+            put("decision", buildDecisionJson(snap))
             put("game_stage", autoTouch.stage.name)
         }
         stateSnapshot.set(state.toString())
     }
 
-    /** 构造与 `gui/web/index.html::renderHandIfChanged` 同构的 `game` 对象 */
-    private fun buildGameJson(): Any {
-        if (lastHandTiles.isEmpty()) return JSONObject.NULL
-        val hasTsumo = lastHandTiles.size % 3 == 2
-        val tehaiList = if (hasTsumo) lastHandTiles.dropLast(1) else lastHandTiles
-        val tsumoTile = if (hasTsumo) lastHandTiles.last() else ""
-        val riichiArr = lastSummaryJson?.optJSONArray("riichi_declared")
+    /** 构造与 `gui/web/index.html::renderHandIfChanged` 同构的 `game` 对象（使用真实局况字段） */
+    private fun buildGameJson(snap: RuntimeSnapshot): Any {
+        val handTiles = snap.handTiles
+        if (handTiles.isEmpty()) return JSONObject.NULL
+        val hasTsumo = handTiles.size % 3 == 2
+        val tehaiList = if (hasTsumo) handTiles.dropLast(1) else handTiles
+        val tsumoTile = if (hasTsumo) handTiles.last() else ""
+        val meta = snap.roundMeta
+
+        val riichiArr = snap.summaryJson?.optJSONArray("riichi_declared")
         val playerReached = JSONArray().apply {
-            for (i in 0..3) put(riichiArr?.optBoolean(i, false) ?: false)
+            for (i in 0..3) {
+                val reached = meta.playerReached.getOrElse(i) { false } ||
+                    (riichiArr?.optBoolean(i, false) ?: false)
+                put(reached)
+            }
         }
         return JSONObject().apply {
             put("my_tehai", JSONArray(tehaiList))
             put("my_tsumohai", tsumoTile)
-            put("bakaze", "E")
-            put("jikaze", listOf("E", "S", "W", "N").getOrElse(liqiDecoder.mySeat) { "E" })
-            put("kyoku", 1)
-            put("honba", 0)
+            put("bakaze", meta.bakaze)
+            put("jikaze", meta.jikaze)
+            put("kyoku", meta.kyoku)
+            put("honba", meta.honba)
             put("self_seat", liqiDecoder.mySeat)
-            put("self_reached", lastSummaryJson?.optBoolean("is_riichi_self", false) ?: false)
+            put("self_reached", snap.summaryJson?.optBoolean("is_riichi_self", false) ?: false)
             put("player_reached", playerReached)
         }
     }
 
     /** 构造与 `gui/web_ui.py::_extract_reaction_payload` 及 `index.html::renderReactionIfChanged` 同构的 `reaction` 对象 */
-    private fun buildReactionJson(): Any {
-        val d = lastDecision ?: return JSONObject.NULL
+    private fun buildReactionJson(snap: RuntimeSnapshot): Any {
+        val d = snap.decision ?: return JSONObject.NULL
         val primaryTile = when (d.actionType) {
             "reach" -> d.reachDahaiTile ?: d.tile
             else -> d.tile
@@ -564,13 +896,13 @@ class MainActivity : AppCompatActivity() {
             put("type", d.actionType)
             put("title", title)
             put("primary_tile", primaryTile ?: JSONObject.NULL)
-            put("consumed", JSONArray())
+            put("consumed", JSONArray(d.consumedTiles))
             put("options", optionsArr)
         }
     }
 
-    private fun buildDecisionJson(): Any {
-        val d = lastDecision ?: return JSONObject.NULL
+    private fun buildDecisionJson(snap: RuntimeSnapshot): Any {
+        val d = snap.decision ?: return JSONObject.NULL
         val topArr = JSONArray()
         for (c in d.topCandidates) {
             topArr.put(
@@ -586,12 +918,20 @@ class MainActivity : AppCompatActivity() {
             put("type", d.actionType)
             put("tile", d.tile ?: JSONObject.NULL)
             put("reach_dahai", d.reachDahaiTile ?: JSONObject.NULL)
+            put("consumed", JSONArray(d.consumedTiles))
+            put("candidate_index", d.candidateIndex ?: JSONObject.NULL)
+            put("candidate_count", d.candidateCount)
             put("infer_ms", d.inferMs)
             put("candidates", topArr)
         }
     }
 
     private fun buildInitialStateJson(): String = JSONObject().apply {
+        put("status", JSONObject().apply {
+            put("bot_created", false)
+            put("bot_loading", true)
+            put("client_type", "ANDROID_WEBVIEW")
+        })
         put("belief", JSONObject.NULL)
         put("meta", JSONObject().apply {
             put("platform", JSONObject().apply {
@@ -605,5 +945,6 @@ class MainActivity : AppCompatActivity() {
 
     companion object {
         private const val TAG = "MainActivity"
+        private const val PREFS_NAME = "mahjong_copilot_prefs"
     }
 }

@@ -29,6 +29,8 @@ impl EncoderConfig {
     pub const OBS_FLAT_LEN: usize = Self::OBS_CHANNELS * Self::OBS_TILES;
     /// 动作空间维度（37 切牌/选杠 + 1 立直 + 3 吃 + 1 碰 + 1 杠 + 1 和 + 1 流局 + 1 跳过 = 46）
     pub const ACTION_SPACE: usize = 46;
+    /// 切牌动作维度（34 种牌 + 3 种赤宝 = 37）
+    pub const TILE_ACTION_COUNT: usize = 37;
     /// 合法座次范围 `[0, 4)`
     pub const NUM_SEATS: u8 = 4;
 }
@@ -194,6 +196,36 @@ impl EncoderSession {
         }
         Ok(out)
     }
+
+    /// 模拟立直宣言后的合法切牌掩码（长度 37，`1.0` 合法听牌切牌，`0.0` 非法）
+    ///
+    /// 在克隆的 `PlayerState` 上喂入 `reach` 事件再取 `encode_obs(4, false)` 前 37 位，
+    /// 绝不污染当前会话的真实 `PlayerState`。
+    pub fn encode_riichi_discard_mask(&self) -> Result<Vec<f32>, String> {
+        let mut cloned = {
+            let guard = self
+                .inner
+                .lock()
+                .map_err(|_| "encoder mutex poisoned".to_string())?;
+            guard.clone()
+        };
+        let reach_event = Event::Reach {
+            actor: cloned.player_id(),
+        };
+        cloned
+            .update(&reach_event)
+            .map_err(|e| format!("riichi simulation update error: {e}"))?;
+        let (_obs, mask) = cloned.encode_obs(EncoderConfig::OBS_VERSION, false);
+        if mask.len() < EncoderConfig::TILE_ACTION_COUNT {
+            return Err(format!("unexpected riichi mask len: {}", mask.len()));
+        }
+        let out: Vec<f32> = mask
+            .iter()
+            .take(EncoderConfig::TILE_ACTION_COUNT)
+            .map(|&legal| if legal { 1.0_f32 } else { 0.0_f32 })
+            .collect();
+        Ok(out)
+    }
 }
 
 /// 将原始句柄安全转换为不可变引用
@@ -314,6 +346,22 @@ pub extern "system" fn Java_com_mahjongcopilot_mobile_NativeEncoder_nativeLegalM
     }
 }
 
+/// 获取立直宣言后的 37 维合法听牌切牌掩码（克隆状态推演，不污染原会话）
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_mahjongcopilot_mobile_NativeEncoder_nativeRiichiDiscardMask(
+    mut env: JNIEnv,
+    _class: JClass,
+    handle: jlong,
+) -> jfloatArray {
+    let Some(session) = (unsafe { session_from_handle(handle) }) else {
+        return std::ptr::null_mut();
+    };
+    match session.encode_riichi_discard_mask() {
+        Ok(vec) => vec_to_jfloat_array(&mut env, &vec),
+        Err(_) => std::ptr::null_mut(),
+    }
+}
+
 /// 销毁原生编码器句柄，释放内存
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_mahjongcopilot_mobile_NativeEncoder_nativeDestroy(
@@ -394,5 +442,48 @@ mod tests {
         let bad = session.update_json("{not valid json}");
         assert!(!bad.ok);
         assert!(bad.error.is_some());
+    }
+
+    #[test]
+    fn test_riichi_discard_mask_filters_non_tenpai_discards() {
+        let session = EncoderSession::new(0).expect("create seat 0 session");
+        let start = session.update_json(
+            r#"{
+                "type": "start_kyoku",
+                "bakaze": "E",
+                "dora_marker": "5m",
+                "kyoku": 1,
+                "honba": 0,
+                "kyotaku": 0,
+                "oya": 0,
+                "scores": [25000, 25000, 25000, 25000],
+                "tehais": [
+                    ["1m","2m","3m","4p","5p","6p","7s","8s","9s","E","E","S","W"],
+                    ["?","?","?","?","?","?","?","?","?","?","?","?","?"],
+                    ["?","?","?","?","?","?","?","?","?","?","?","?","?"],
+                    ["?","?","?","?","?","?","?","?","?","?","?","?","?"]
+                ]
+            }"#,
+        );
+        assert!(start.ok, "start_kyoku should succeed: {:?}", start.error);
+
+        // 摸进 E，形成 123m 456p 789s EEE + S/W，切 S(28) 或 W(29) 听单骑，切 1m(0)/E(27) 不听牌
+        let tsumo = session.update_json(r#"{"type":"tsumo","actor":0,"pai":"E"}"#);
+        assert!(tsumo.ok, "tsumo should succeed: {:?}", tsumo.error);
+        assert!(tsumo.can_riichi, "tenpai hand should allow riichi");
+
+        let riichi_mask = session
+            .encode_riichi_discard_mask()
+            .expect("riichi discard mask");
+        assert_eq!(riichi_mask.len(), EncoderConfig::TILE_ACTION_COUNT);
+        assert_eq!(riichi_mask[28], 1.0, "S(28) keeps tenpai and must be legal");
+        assert_eq!(riichi_mask[29], 1.0, "W(29) keeps tenpai and must be legal");
+        assert_eq!(riichi_mask[0], 0.0, "1m(0) breaks tenpai and must be masked off");
+        assert_eq!(riichi_mask[27], 0.0, "E(27) breaks tenpai and must be masked off");
+
+        // 校验原状态未被污染：普通掩码仍允许切 1m(0) 且立直按钮(37)依然合法
+        let normal_mask = session.encode_legal_mask(false).expect("normal mask");
+        assert_eq!(normal_mask[0], 1.0, "original state must still allow normal 1m discard");
+        assert_eq!(normal_mask[37], 1.0, "original state must remain pre-riichi");
     }
 }
