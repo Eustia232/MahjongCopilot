@@ -21,6 +21,8 @@
   const NativeWebSocket = window.WebSocket;
   if (typeof NativeWebSocket !== "function") return;
 
+  const documentId = Math.random().toString(36).slice(2);
+  let nextSocket = 0;
   let nextSeq = 1;
   let nextFlushSeq = 1;
   const pendingFrames = new Map();
@@ -60,12 +62,12 @@
     while (pendingFrames.has(nextFlushSeq)) {
       const item = pendingFrames.get(nextFlushSeq);
       pendingFrames.delete(nextFlushSeq);
-      if (item && item.b64) {
+      if (item && (item.b64 || item.direction === "close")) {
         try {
           handler.postMessage({
             seq: item.seq,
             direction: item.direction,
-            url: item.url,
+            socket: item.socket,
             b64: item.b64,
           });
         } catch (_err) {
@@ -76,13 +78,13 @@
     }
   }
 
-  function enqueueFrame(direction, url, rawData) {
+  function enqueueFrame(direction, socket, rawData) {
     const seq = nextSeq++;
     if (rawData instanceof ArrayBuffer) {
       pendingFrames.set(seq, {
         seq,
         direction,
-        url,
+        socket,
         b64: uint8ToBase64(new Uint8Array(rawData)),
       });
       flushOrderedQueue();
@@ -91,7 +93,7 @@
       pendingFrames.set(seq, {
         seq,
         direction,
-        url,
+        socket,
         b64: uint8ToBase64(view),
       });
       flushOrderedQueue();
@@ -102,17 +104,17 @@
           pendingFrames.set(seq, {
             seq,
             direction,
-            url,
+            socket,
             b64: uint8ToBase64(new Uint8Array(buf)),
           });
           flushOrderedQueue();
         })
         .catch(function () {
-          pendingFrames.set(seq, { seq, direction, url, b64: "" });
+          pendingFrames.set(seq, { seq, direction, socket, b64: "" });
           flushOrderedQueue();
         });
     } else {
-      pendingFrames.set(seq, { seq, direction, url, b64: "" });
+      pendingFrames.set(seq, { seq, direction, socket, b64: "" });
       flushOrderedQueue();
     }
   }
@@ -123,12 +125,12 @@
         ? new NativeWebSocket(url, protocols)
         : new NativeWebSocket(url);
 
-    const wsUrl = typeof url === "string" ? url : String(url || "");
+    const socket = documentId + "-" + ++nextSocket;
     const origSend = ws.send.bind(ws);
 
     ws.send = function (data) {
       try {
-        enqueueFrame("REQ", wsUrl, data);
+        enqueueFrame("REQ", socket, data);
       } catch (_err) {
         // 绝不阻塞原生发送
       }
@@ -137,12 +139,15 @@
 
     ws.addEventListener("message", function (event) {
       try {
-        enqueueFrame("RES", wsUrl, event.data);
+        enqueueFrame("RES", socket, event.data);
       } catch (_err) {
         // 静默容错
       }
     });
 
+    ws.addEventListener("close", function () {
+      enqueueFrame("close", socket, null);
+    });
     return ws;
   }
 

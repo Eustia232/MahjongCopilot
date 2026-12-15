@@ -36,15 +36,14 @@ final class MobileBridge {
     private var enableBeliefRadar: Bool = true
     private var enableBeliefOverlay: Bool = true
     private var overlayFollowTheme: Bool = false
-    private var autoPlayEnabled: Bool = false
-    private var autoJoinEnabled: Bool = false
+    private var gameSocket: String?
+    private var advice = MobileAdviceState()
+    private var publishedSeat = 0
+    private var encoderReady = false
 
     // 实时对局推理状态与真实局况快照
     private var lastHandTiles: [String] = []
     private var lastRoundMeta: RoundMeta = .initial
-    private var lastSummary: [String: Any]?
-    private var lastDecision: PolicyDecision?
-    private var lastBelief: [String: Any]?
     private var cachedStateJson: String = "{}"
 
     weak var panelWebView: WKWebView?
@@ -53,7 +52,6 @@ final class MobileBridge {
 
     init(onnxBridge: OnnxInferenceBridge) {
         self.onnxBridge = onnxBridge
-        self.encoder = NativeEncoder(seat: 0)
         loadPersistedSettings()
         rebuildAndCacheSnapshot(pushToWeb: false)
     }
@@ -66,9 +64,48 @@ final class MobileBridge {
     }
 
     /// 接收来自底层雀魂 `WKWebView` 的保序 WebSocket 二进制帧（Base64）
-    func handleWsFrame(base64Payload: String) {
+    func handleWsFrame(base64Payload: String, socket: String) {
+        guard let decoded = decoder.decodeBase64Frame(base64Payload, socket: socket) else { return }
+        let method = decoded.methodName
+        if !decoder.inGame {
+            gameSocket = nil
+        } else if method.hasPrefix(".lq.FastTest.") || method.hasPrefix("Action") {
+            gameSocket = socket
+        }
+        stateLock.lock()
+        let lifecycleChanged = decoder.inGame != advice.inGame || decoder.recoveryIncomplete != advice.recoveryIncomplete
+        stateLock.unlock()
+        guard decoded.encoderResetSeat != nil || !decoded.mjaiEvents.isEmpty ||
+              method.hasPrefix("Action") || lifecycleChanged ||
+              [".lq.FastTest.enterGame", ".lq.FastTest.syncGame", ".lq.FastTest.authGame",
+               ".lq.NotifyGameEndResult", ".lq.NotifyGameTerminate"].contains(method) else { return }
+        publish(decoded)
+    }
+
+    func socketClosed(_ socket: String) {
+        guard socket == gameSocket else { return }
+        resetConnection()
+    }
+
+    func resetConnection() {
+        gameSocket = nil
+        publish(decoder.onDisconnect())
+    }
+
+    // WKWebView delivers frames on the main thread. Invalidate the displayed
+    // recommendation before queueing native work for the new state.
+    private func publish(_ decoded: LiqiWireDecoder.DecodedFrame) {
+        stateLock.lock()
+        let version = advice.advance(inGame: decoder.inGame, incomplete: decoder.recoveryIncomplete,
+                                     rebuild: decoded.encoderResetSeat != nil)
+        publishedSeat = Int(decoder.mySeat)
+        lastRoundMeta = decoded.roundMeta
+        lastHandTiles = decoded.handTilesSnapshot ?? []
+        let available = advice.allowsInference(version)
+        stateLock.unlock()
+        rebuildAndCacheSnapshot(pushToWeb: true)
         inferenceQueue.async { [weak self] in
-            self?.processWsFrameOnQueue(base64Payload: base64Payload)
+            self?.process(decoded, generation: version, available: available)
         }
     }
 
@@ -101,9 +138,9 @@ final class MobileBridge {
 
     /// 主动向战情抽屉前端推送最新状态快照（`window.__mjcOnNativeState(...)`）
     func pushCurrentStateToPanel() {
-        let snapshot = currentStateJson()
         DispatchQueue.main.async { [weak self] in
-            guard let webView = self?.panelWebView else { return }
+            guard let self = self, let webView = self.panelWebView else { return }
+            let snapshot = self.currentStateJson()
             let js = "if (window.__mjcOnNativeState) { window.__mjcOnNativeState(\(snapshot)); }"
             webView.evaluateJavaScript(js, completionHandler: nil)
         }
@@ -117,50 +154,29 @@ final class MobileBridge {
 
     // MARK: - 对局帧处理与端侧推理闭环
 
-    private func processWsFrameOnQueue(base64Payload: String) {
-        guard let decoded = decoder.decodeBase64Frame(base64Payload) else { return }
-
-        // P0-2: 座次修正重建 NativeEncoder 后，先重放本局前置缓存事件（含 start_kyoku），绝不丢失对局起点
-        if let newSeat = decoded.seatUpdate {
-            encoder?.close()
-            encoder = NativeEncoder(seat: newSeat)
-            if let activeEncoder = encoder, !decoded.replayEvents.isEmpty {
-                for replayJson in decoded.replayEvents {
-                    _ = activeEncoder.update(mjaiJson: replayJson)
-                }
-            }
-        }
-
-        stateLock.lock()
-        lastRoundMeta = decoded.roundMeta
-        if let snapshot = decoded.handTilesSnapshot, !snapshot.isEmpty {
-            lastHandTiles = snapshot
-        }
-        stateLock.unlock()
-
-        guard let activeEncoder = encoder, !decoded.mjaiEvents.isEmpty else {
-            if decoded.seatUpdate != nil {
-                rebuildAndCacheSnapshot(pushToWeb: true)
-            }
+    private func process(_ decoded: LiqiWireDecoder.DecodedFrame, generation version: UInt64, available: Bool) {
+        if let seat = decoded.encoderResetSeat { encoder = NativeEncoder(seat: seat) }
+        guard available else { return }
+        guard let activeEncoder = encoder else {
+            invalidateEncoder(decoded, version: version)
             return
         }
-
-        var latestSummary: [String: Any]?
-        for eventJson in decoded.mjaiEvents {
-            if let summary = activeEncoder.update(mjaiJson: eventJson) {
-                latestSummary = summary
+        var latest: [String: Any]?
+        for event in decoded.mjaiEvents {
+            guard let next = activeEncoder.update(mjaiJson: event), next["ok"] as? Bool == true else {
+                encoder = nil
+                invalidateEncoder(decoded, version: version)
+                return
             }
+            latest = next
         }
-
-        guard let summary = latestSummary, (summary["ok"] as? Bool) == true else {
-            return
-        }
-
+        guard let summary = latest else { return }
         stateLock.lock()
-        lastSummary = summary
+        let current = advice.allowsInference(version)
         let beliefEnabled = enableBeliefRadar
         let handSnapshot = lastHandTiles
         stateLock.unlock()
+        guard current else { return }
 
         // P1-1: 任意有效 4P 事件（即使 can_act == false）均刷新 BeliefNet 读牌雷达
         if beliefEnabled && onnxBridge.isBeliefAvailable,
@@ -177,12 +193,15 @@ final class MobileBridge {
                 handTiles: handSnapshot
             )
             stateLock.lock()
-            lastBelief = belief
+            advice.publishBelief(belief, version: version)
             stateLock.unlock()
         }
 
         // 仅当轮到自家行动（can_act == true）时触发 ZC211 Policy 决策推理
-        if (summary["can_act"] as? Bool) == true && onnxBridge.isPolicyAvailable {
+        stateLock.lock()
+        let canPublishPolicy = advice.allowsInference(version)
+        stateLock.unlock()
+        if canPublishPolicy && (summary["can_act"] as? Bool) == true && onnxBridge.isPolicyAvailable {
             let canAnkan = summary["can_ankan"] as? Bool ?? false
             let canKakan = summary["can_kakan"] as? Bool ?? false
             let canDaiminkan = summary["can_daiminkan"] as? Bool ?? false
@@ -193,11 +212,27 @@ final class MobileBridge {
                 canDaiminkan: canDaiminkan
             )
             stateLock.lock()
-            lastDecision = decision
+            advice.publishDecision(decision, version: version)
             stateLock.unlock()
         }
 
+        stateLock.lock()
+        encoderReady = activeEncoder.isReady
+        stateLock.unlock()
         rebuildAndCacheSnapshot(pushToWeb: true)
+    }
+
+    private func invalidateEncoder(_ decoded: LiqiWireDecoder.DecodedFrame, version: UInt64) {
+        DispatchQueue.main.async { [weak self] in
+            guard let self = self else { return }
+            self.stateLock.lock()
+            let current = self.advice.generation == version
+            if current { self.encoderReady = false }
+            self.stateLock.unlock()
+            guard current else { return }
+            self.decoder.invalidateHistory()
+            self.publish(decoded)
+        }
     }
 
     // MARK: - 动作处理与 UserDefaults 持久化
@@ -225,12 +260,8 @@ final class MobileBridge {
         if defaults.object(forKey: PrefKey.overlayFollowTheme) != nil {
             overlayFollowTheme = defaults.bool(forKey: PrefKey.overlayFollowTheme)
         }
-        if defaults.object(forKey: PrefKey.autoPlayEnabled) != nil {
-            autoPlayEnabled = defaults.bool(forKey: PrefKey.autoPlayEnabled)
-        }
-        if defaults.object(forKey: PrefKey.autoJoinEnabled) != nil {
-            autoJoinEnabled = defaults.bool(forKey: PrefKey.autoJoinEnabled)
-        }
+        defaults.removeObject(forKey: PrefKey.autoPlayEnabled)
+        defaults.removeObject(forKey: PrefKey.autoJoinEnabled)
         stateLock.unlock()
     }
 
@@ -243,8 +274,6 @@ final class MobileBridge {
         defaults.set(enableBeliefRadar, forKey: PrefKey.enableBeliefRadar)
         defaults.set(enableBeliefOverlay, forKey: PrefKey.enableBeliefOverlay)
         defaults.set(overlayFollowTheme, forKey: PrefKey.overlayFollowTheme)
-        defaults.set(autoPlayEnabled, forKey: PrefKey.autoPlayEnabled)
-        defaults.set(autoJoinEnabled, forKey: PrefKey.autoJoinEnabled)
     }
 
     private func applyAction(action: String, payload: [String: Any]) -> Bool {
@@ -265,12 +294,6 @@ final class MobileBridge {
             if let v = source["enable_belief_radar"] as? Bool { enableBeliefRadar = v }
             if let v = source["enable_belief_overlay"] as? Bool { enableBeliefOverlay = v }
             if let v = source["overlay_follow_theme"] as? Bool { overlayFollowTheme = v }
-            if let v = (source["enable_automation"] as? Bool) ?? (source["auto_play"] as? Bool) {
-                autoPlayEnabled = v
-            }
-            if let v = (source["auto_join_game"] as? Bool) ?? (source["auto_join"] as? Bool) {
-                autoJoinEnabled = v
-            }
             persistSettingsLocked()
 
         case "set_theme":
@@ -298,12 +321,9 @@ final class MobileBridge {
         case "toggle_overlay_follow_theme":
             overlayFollowTheme = (payload["value"] as? Bool) ?? !overlayFollowTheme
             persistSettingsLocked()
-        case "toggle_automation", "toggle_auto_play", "auto_play":
-            autoPlayEnabled = (payload["value"] as? Bool) ?? !autoPlayEnabled
-            persistSettingsLocked()
-        case "toggle_autojoin", "toggle_auto_next", "auto_join":
-            autoJoinEnabled = (payload["value"] as? Bool) ?? !autoJoinEnabled
-            persistSettingsLocked()
+        case "toggle_automation", "toggle_auto_play", "auto_play",
+             "toggle_autojoin", "toggle_auto_next", "auto_join":
+            ok = false
         case "close_drawer":
             stateLock.unlock()
             DispatchQueue.main.async { [weak self] in self?.onRequestCloseDrawer?() }
@@ -325,8 +345,6 @@ final class MobileBridge {
         let policyReady = onnxBridge.isPolicyAvailable
         let beliefReady = onnxBridge.isBeliefAvailable
         let botLoading = onnxBridge.isLoading
-        let encoderReady = encoder?.isReady ?? false
-        let mySeat = Int(decoder.mySeat)
 
         stateLock.lock()
         let theme = uiTheme
@@ -336,15 +354,14 @@ final class MobileBridge {
         let beliefRadar = enableBeliefRadar
         let beliefOverlay = enableBeliefOverlay
         let followTheme = overlayFollowTheme
-        let autoPlay = autoPlayEnabled
-        let autoJoin = autoJoinEnabled
+        let mySeat = publishedSeat
         let hand = lastHandTiles
         let roundMeta = lastRoundMeta
-        let decision = lastDecision
-        let belief = lastBelief
-        stateLock.unlock()
+        let decision = advice.decision
+        let belief = advice.belief
+        let inGame = advice.inGame
+        let recoveryIncomplete = advice.recoveryIncomplete
 
-        let inGame = !hand.isEmpty
         let botInfo: String
         if botLoading {
             botInfo = "Loading ONNX..."
@@ -354,6 +371,7 @@ final class MobileBridge {
             botInfo = "Verify-Only (No Model)"
         }
 
+        let recoveryHint: Any = recoveryIncomplete ? "对局恢复不完整，等待完整同步或新局" as Any : NSNull()
         let state: [String: Any] = [
             "status": [
                 "mitm_running": true,
@@ -365,8 +383,10 @@ final class MobileBridge {
                 "client_type": "IOS_WKWEBVIEW",
                 "in_game": inGame,
                 "calculating": false,
-                "syncing": false,
-                "error": NSNull()
+                "syncing": recoveryIncomplete,
+                "recovery_incomplete": recoveryIncomplete,
+                "recovery_hint": recoveryHint,
+                "error": recoveryHint
             ],
             "settings": [
                 "ui_theme": theme,
@@ -377,10 +397,10 @@ final class MobileBridge {
                 "enable_belief_overlay": beliefOverlay,
                 "overlay_follow_theme": followTheme,
                 "enable_lan_companion": false,
-                "enable_automation": autoPlay,
-                "auto_join_game": autoJoin,
-                "auto_play": autoPlay,
-                "auto_join": autoJoin,
+                "enable_automation": false,
+                "auto_join_game": false,
+                "auto_play": false,
+                "auto_join": false,
                 "mitm_port": 0,
                 "model_file": MobileConfig.policyModelFilename,
                 "delay_random_lower": 0.45,
@@ -399,24 +419,15 @@ final class MobileBridge {
                     "device": "onnxruntime-ios-arm64",
                     "lan_enabled": false,
                     "lan_pin": NSNull(),
-                    "capabilities": [
-                        "browser_control": true,
-                        "overlay": true,
-                        "proxinject": false,
-                        "belief_radar": beliefReady,
-                        "policy_model": policyReady,
-                        "native_encoder": encoderReady
-                    ]
+                    "capabilities": MobileAdviceState.capabilities(policy: policyReady, belief: beliefReady, encoder: encoderReady)
                 ]
             ],
-            "game": buildGameObject(hand: hand, roundMeta: roundMeta, mySeat: mySeat),
+            "game": inGame && !recoveryIncomplete ? buildGameObject(hand: hand, roundMeta: roundMeta, mySeat: mySeat) : NSNull(),
             "reaction": buildReactionObject(decision: decision),
             "belief": (beliefRadar && belief != nil) ? belief! : NSNull()
         ]
 
-        let jsonStr = serializeJson(state)
-        stateLock.lock()
-        cachedStateJson = jsonStr
+        cachedStateJson = serializeJson(state)
         stateLock.unlock()
 
         if pushToWeb {

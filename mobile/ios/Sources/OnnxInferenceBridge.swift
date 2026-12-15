@@ -5,24 +5,6 @@ import onnxruntime_objc
 import onnxruntime
 #endif
 
-/// 策略推理候选动作评分
-struct PolicyCandidateScore {
-    let actionId: Int
-    let actionType: String
-    let tile: String?
-    let qValue: Float
-    let probability: Float
-}
-
-/// 策略网络单步决策结果（与 Android/PC 同构）
-struct PolicyDecision {
-    let actionType: String
-    let tile: String?
-    let reachDahaiTile: String?
-    let inferMs: Double
-    let topCandidates: [PolicyCandidateScore]
-}
-
 /// iOS 端侧离线 ONNX 双模型推理桥接器（BeliefNet 旁路雷达 + ZC211 Policy 决策）
 ///
 /// 关键工程保障：

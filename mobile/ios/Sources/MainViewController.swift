@@ -96,6 +96,7 @@ final class MainViewController: UIViewController, WKScriptMessageHandler, WKNavi
         config.mediaTypesRequiringUserActionForPlayback = []
 
         gameWebView = WKWebView(frame: .zero, configuration: config)
+        gameWebView.navigationDelegate = self
         gameWebView.translatesAutoresizingMaskIntoConstraints = false
         gameWebView.backgroundColor = .black
         gameWebView.isOpaque = true
@@ -400,14 +401,19 @@ final class MainViewController: UIViewController, WKScriptMessageHandler, WKNavi
         didReceive message: WKScriptMessage
     ) {
         if message.name == MobileConfig.wsMessageHandlerName {
-            if let dict = message.body as? [String: Any],
-               let b64 = dict["b64"] as? String,
-               !b64.isEmpty {
-                mobileBridge.handleWsFrame(base64Payload: b64)
+            guard let dict = message.body as? [String: Any], let socket = dict["socket"] as? String else { return }
+            if dict["direction"] as? String == "close" {
+                mobileBridge.socketClosed(socket)
+            } else if let b64 = dict["b64"] as? String, !b64.isEmpty {
+                mobileBridge.handleWsFrame(base64Payload: b64, socket: socket)
             }
         } else if message.name == MobileConfig.uiBridgeHandlerName {
             mobileBridge.handleUiBridgeMessage(message.body)
         }
+    }
+
+    func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+        if webView === gameWebView { mobileBridge.resetConnection() }
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {

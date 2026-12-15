@@ -46,7 +46,7 @@ targets:
         HEADER_SEARCH_PATHS:
           - "$(inherited)"
           - "$(SRCROOT)/Frameworks/Headers"
-          - "$(SRCROOT)/Frameworks/onnxruntime.xcframework/ios-arm64/Headers"
+          - "$(SRCROOT)/Frameworks/onnxruntime.xcframework/ios-arm64/onnxruntime.framework/Headers"
           - "$(SRCROOT)/Frameworks/objc_pod/objectivec"
           - "$(SRCROOT)/Frameworks/objc_pod/objectivec/include"
         OTHER_CFLAGS:
@@ -81,7 +81,7 @@ targets:
         PRODUCT_NAME: MahjongCopilot
         PRODUCT_BUNDLE_IDENTIFIER: com.mahjongcopilot.ios
         INFOPLIST_FILE: Resources/Info.plist
-        MARKETING_VERSION: "0.7.0"
+        MARKETING_VERSION: "0.7.1"
         CURRENT_PROJECT_VERSION: "1"
         GENERATE_INFOPLIST_FILE: "NO"
         # 链接 Rust C-ABI 静态库与 modulemap 头文件目录

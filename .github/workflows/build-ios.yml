@@ -2,16 +2,24 @@ name: Build iOS Unsigned IPA (arm64)
 
 on:
   push:
+    branches: [main, master]
+    tags: ["v*"]
+  pull_request:
     paths:
       - "mobile/ios/**"
+      - "mobile/android/rust-encoder/**"
+      - "gui/web/**"
       - ".github/workflows/build-ios.yml"
+  release:
+    types: [published]
   workflow_dispatch:
     inputs:
-      model_release_tag:
-        description: "包含 FP16 ONNX 双模型的 GitHub Release Tag（缺失时自动降级基础包）"
+      require_models:
+        description: "Build and verify the full offline package"
+        type: boolean
         required: false
-        default: "v0.7.0-zc211-m00"
-        type: string
+        default: false
+
       runner_label:
         description: "GitHub macOS Runner 标签（默认 macos-15-intel 避开 arm64 队列拥堵）"
         required: false
@@ -21,32 +29,40 @@ on:
 permissions:
   contents: read
 
+env:
+  REQUIRE_MODELS: ${{ (github.event_name == 'release' || startsWith(github.ref, 'refs/tags/v') || inputs.require_models == true) && 'true' || 'false' }}
+  MODEL_URL: https://github.com/tianshan233/MahjongCopilot/releases/download/v0.7.0-zc211-m00
+  BELIEF_ONNX: akasha_v3_belief_net_fp16.onnx
+  BELIEF_SHA256: db086ab0d9cb8678d282c379ae76d11319c9b478b1f809c2f322b9a25426da76
+  BELIEF_BYTES: "6737470"
+  POLICY_ONNX: zc211_bplus1_S3_fp16.onnx
+  POLICY_SHA256: db7cd521ab31e5f06520c4ddd23f7c68f959549b362f91194df5247912e8a050
+  POLICY_BYTES: "22038335"
+
 jobs:
   build-ios-ipa:
     name: Build iOS Unsigned IPA (arm64)
     runs-on: ${{ inputs.runner_label || 'macos-15-intel' }}
     env:
-      BELIEF_ONNX: "akasha_v3_belief_net_fp16.onnx"
-      POLICY_ONNX: "zc211_bplus1_S3_fp16.onnx"
       IPA_NAME: "MahjongCopilot-Next-ios-arm64-unsigned.ipa"
-      DEFAULT_MODEL_TAG: "v0.7.0-zc211-m00"
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Setup Rust stable with aarch64-apple-ios target
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
+          toolchain: "1.91.1"
           targets: aarch64-apple-ios
 
       - name: Run host Rust C-ABI unit tests
         working-directory: mobile/ios/rust-ios
-        run: cargo test -- --nocapture
+        run: cargo test --locked -- --nocapture
 
       - name: Build libmjc_ios_encoder.a for aarch64-apple-ios
         working-directory: mobile/ios/rust-ios
         run: |
-          cargo build --release --target aarch64-apple-ios
+          cargo build --locked --release --target aarch64-apple-ios
           ls -lh target/aarch64-apple-ios/release/libmjc_ios_encoder.a
 
       - name: Sync shared gui/web assets into mobile/ios/Resources/web
@@ -59,42 +75,59 @@ jobs:
             echo "::warning::gui/web/ 目录不存在，跳过前端资源同步"
           fi
 
-      - name: Fetch FP16 ONNX models (Anti-404 deadlock strategy)
-        id: fetch_models
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - name: Prepare model assets
+        shell: bash
         run: |
-          MODELS_DIR="mobile/ios/Resources/models"
-          mkdir -p "${MODELS_DIR}"
-
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            TARGET_TAG="${{ inputs.model_release_tag }}"
-          else
-            TARGET_TAG="${DEFAULT_MODEL_TAG}"
+          set -euo pipefail
+          mkdir -p mobile/ios/Resources/models
+          cd mobile/ios/Resources/models
+          if [[ "$REQUIRE_MODELS" == true ]]; then
+            fetch_model() {
+              local name=$1 digest=$2
+              curl --fail --location --retry 3 "$MODEL_URL/$name" --output "$name"
+              printf '%s  %s\n' "$digest" "$name" | shasum -a 256 -c -
+            }
+            fetch_model "$BELIEF_ONNX" "$BELIEF_SHA256"
+            fetch_model "$POLICY_ONNX" "$POLICY_SHA256"
           fi
 
-          if [ -n "${TARGET_TAG}" ]; then
-            echo "尝试从 Release ${TARGET_TAG} 拉取 FP16 ONNX 双模型..."
-            if gh release download "${TARGET_TAG}" \
-              --pattern "${BELIEF_ONNX}" \
-              --pattern "${POLICY_ONNX}" \
-              --dir "${MODELS_DIR}" \
-              --clobber; then
-              if [ -f "${MODELS_DIR}/${BELIEF_ONNX}" ] && [ -f "${MODELS_DIR}/${POLICY_ONNX}" ]; then
-                echo "offline_bundle=true" >> "$GITHUB_OUTPUT"
-                ls -lh "${MODELS_DIR}"
-              else
-                echo "::warning::Release ${TARGET_TAG} 缺少部分模型文件，降级为基础校验 IPA"
-                echo "offline_bundle=false" >> "$GITHUB_OUTPUT"
-              fi
-            else
-              echo "::warning::Release ${TARGET_TAG} 不可用或 404，降级为基础校验 IPA（防止 CI 死锁）"
-              echo "offline_bundle=false" >> "$GITHUB_OUTPUT"
-            fi
-          else
-            echo "未指定 model_release_tag，构建基础校验 IPA"
-            echo "offline_bundle=false" >> "$GITHUB_OUTPUT"
-          fi
+      - name: Check out Microsoft ONNX Runtime Objective-C sources
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          repository: microsoft/onnxruntime
+          ref: be835efc56aca19b8e810538ec93c8e150e0fc61 # v1.23.0
+          path: ort-source
+          sparse-checkout: objectivec
+          persist-credentials: false
+
+      - name: Prepare ONNX Runtime 1.23.0 XCFramework and Objective-C sources
+        working-directory: mobile/ios
+        shell: bash
+        run: |
+          set -euo pipefail
+          package="$RUNNER_TEMP/microsoft.ml.onnxruntime.1.23.0.nupkg"
+          archive="$RUNNER_TEMP/onnxruntime.xcframework.zip"
+          curl -fLsS --retry 3 https://api.nuget.org/v3-flatcontainer/microsoft.ml.onnxruntime/1.23.0/microsoft.ml.onnxruntime.1.23.0.nupkg -o "$package"
+          printf '%s  %s\n' cadbf21358de4b6002eddce08329465071271d52bb1483779f6f09670af281fc "$package" | shasum -a 256 -c -
+          unzip -p "$package" runtimes/ios/native/onnxruntime.xcframework.zip > "$archive"
+          printf '%s  %s\n' 1b80fd91f3c3f665f8e084d43233515f575b6bae79dd5ac99c84541b91cc06ba "$archive" | shasum -a 256 -c -
+          mkdir -p Frameworks/objc_pod/objectivec
+          unzip -q "$archive" -d Frameworks
+          device_framework=Frameworks/onnxruntime.xcframework/ios-arm64/onnxruntime.framework
+          test -s "$device_framework/onnxruntime"
+          cp -R "$device_framework/Headers" Frameworks/Headers
+
+          # Match the inference pod's sources and public headers.
+          rsync -am --exclude='*training*' --exclude='*checkpoint*' --include='/include/' \
+            --include='*.mm' --include='*.h' --exclude='*' \
+            "$GITHUB_WORKSPACE/ort-source/objectivec/" Frameworks/objc_pod/objectivec/
+          cd Frameworks/objc_pod
+          find objectivec -type f | LC_ALL=C sort | xargs shasum -a 256 > "$RUNNER_TEMP/objc-manifest"
+          printf '%s  %s\n' 6c58b20056ed31f8ec8d6af21fd15b52b402b4056a0043a5bc177b11a0ea85c1 "$RUNNER_TEMP/objc-manifest" | shasum -a 256 -c -
+
+      - name: Run Swift unit tests
+        working-directory: mobile/ios
+        run: swift test
 
       - name: Install XcodeGen
         run: |
@@ -130,10 +163,27 @@ jobs:
           zip -r -y "${IPA_NAME}" Payload
           ls -lh "${IPA_NAME}"
           echo "=== IPA 内部关键结构（前 40 项）==="
-          unzip -l "${IPA_NAME}" | head -n 45
+          unzip -l "${IPA_NAME}" | sed -n '1,45p'
+
+      - name: Verify both packaged model payloads
+        if: env.REQUIRE_MODELS == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          archive="mobile/ios/$IPA_NAME"
+          verify_member() {
+            local name=$1 size=$2 digest=$3
+            local member="Payload/MahjongCopilot.app/models/$name"
+            unzip -l "$archive" "$member"
+            unzip -p "$archive" "$member" > "$RUNNER_TEMP/$name"
+            test "$(wc -c < "$RUNNER_TEMP/$name")" -eq "$size"
+            printf '%s  %s\n' "$digest" "$RUNNER_TEMP/$name" | shasum -a 256 -c -
+          }
+          verify_member "$BELIEF_ONNX" "$BELIEF_BYTES" "$BELIEF_SHA256"
+          verify_member "$POLICY_ONNX" "$POLICY_BYTES" "$POLICY_SHA256"
 
       - name: Upload unsigned IPA Artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: MahjongCopilot-Next-ios-arm64-unsigned
           path: mobile/ios/MahjongCopilot-Next-ios-arm64-unsigned.ipa
@@ -146,7 +196,7 @@ jobs:
           {
             echo "### iOS 无签名自签 IPA 构建完成"
             echo "- 产物文件: \`${IPA_NAME}\`"
-            echo "- 产物模式: \`$([ "${{ steps.fetch_models.outputs.offline_bundle }}" = "true" ] && echo "离线全模型大包 (Full Offline FP16)" || echo "基础校验包 (Verify Only)")\`"
+            echo "- 产物模式: \`$([ "${{ env.REQUIRE_MODELS }}" = "true" ] && echo "离线全模型大包 (Full Offline FP16)" || echo "基础校验包 (Verify Only)")\`"
             echo "- IPA 体积: \`${IPA_SIZE}\`"
             echo "- 架构 / 最低系统: \`arm64 / iOS 15.0+\`"
             echo "- 安装方式: 支持 **AltStore / SideStore / Sideloadly / 巨魔 TrollStore** 直接导入自签安装"
