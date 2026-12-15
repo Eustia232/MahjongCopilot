@@ -49,6 +49,9 @@ class MainActivity : AppCompatActivity() {
     private data class RuntimeSnapshot(
         val handTiles: List<String> = emptyList(),
         val roundMeta: LiqiDecoder.RoundMeta = LiqiDecoder.RoundMeta(),
+        val mySeat: Int = -1,
+        val recoveryIncomplete: Boolean = false,
+        val turn: WebViewAutoTouch.TurnState? = null,
         val summaryJson: JSONObject? = null,
         val decision: PolicyOnnxRunner.PolicyDecision? = null,
         val beliefJson: JSONObject? = null
@@ -72,6 +75,7 @@ class MainActivity : AppCompatActivity() {
     @Volatile private var botLoading: Boolean = true
 
     private var encoder: NativeEncoder? = null
+    private val protocolExecutor = Executors.newSingleThreadExecutor()
     private val inferenceExecutor = Executors.newSingleThreadExecutor()
 
     // P1-2: 线程安全状态快照与 UI 偏好
@@ -96,10 +100,10 @@ class MainActivity : AppCompatActivity() {
         loadPersistedSettings()
 
         liqiDecoder = LiqiDecoder(applicationContext)
-        encoder = NativeEncoder(seat = 0)
 
         buildUiHierarchy()
         autoTouch = WebViewAutoTouch(this, gameWebView).apply {
+            currentTurn = { runtimeSnapshot.get().turn }
             applyPersistedAutoTouchSettings(this)
         }
         refreshStateSnapshot()
@@ -113,11 +117,18 @@ class MainActivity : AppCompatActivity() {
 
     override fun onDestroy() {
         autoTouch.cancelAllPending()
-        modelLoadExecutor.shutdownNow()
-        inferenceExecutor.shutdownNow()
-        encoder?.close()
-        beliefRunnerRef.getAndSet(null)?.close()
-        policyRunnerRef.getAndSet(null)?.close()
+        protocolExecutor.execute {
+            inferenceExecutor.execute {
+                encoder?.close()
+                modelLoadExecutor.execute {
+                    beliefRunnerRef.getAndSet(null)?.close()
+                    policyRunnerRef.getAndSet(null)?.close()
+                }
+                modelLoadExecutor.shutdown()
+            }
+            inferenceExecutor.shutdown()
+        }
+        protocolExecutor.shutdown()
         gameWebView.destroy()
         panelWebView.destroy()
         super.onDestroy()
@@ -470,7 +481,15 @@ class MainActivity : AppCompatActivity() {
             loadWithOverviewMode = true
             mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
         }
-        gameWebView.webViewClient = WebViewClient()
+        gameWebView.webViewClient = object : WebViewClient() {
+            override fun onPageStarted(view: WebView, url: String?, favicon: android.graphics.Bitmap?) {
+                super.onPageStarted(view, url, favicon)
+                autoTouch.onDisconnected()
+                if (!protocolExecutor.isShutdown) protocolExecutor.execute {
+                    gameSocketId?.let { processWsFrame(it, "CLOSE", "") }
+                }
+            }
+        }
         gameWebView.webChromeClient = WebChromeClient()
         gameWebView.addJavascriptInterface(WsHookBridge(), "AndroidWsHook")
 
@@ -509,97 +528,124 @@ class MainActivity : AppCompatActivity() {
     }
 
     /** 底层游戏 WebView 的 WebSocket 帧接收桥接（严格单线程保序消费） */
+    private var gameSocketId: Long? = null
+    private var encoderFailed = false
+
     inner class WsHookBridge {
         @JavascriptInterface
-        fun onWsFrame(seq: Long, direction: String, url: String, base64Payload: String) {
-            inferenceExecutor.execute {
-                processWsFrame(seq, direction, base64Payload)
+        fun onWsFrame(seq: Long, direction: String, socketId: Long, base64Payload: String) {
+            if (protocolExecutor.isShutdown) return
+            protocolExecutor.execute {
+                processWsFrame(socketId, direction, base64Payload)
             }
         }
     }
 
-    private fun processWsFrame(seq: Long, direction: String, base64Payload: String) {
-        val decoded = liqiDecoder.decodeBase64Frame(base64Payload) ?: return
+    private fun processWsFrame(socketId: Long, direction: String, base64Payload: String) {
+        if (direction == "CLOSE") {
+            if (socketId == gameSocketId) {
+                gameSocketId = null
+                liqiDecoder.onDisconnect()
+                autoTouch.onDisconnected()
+                runtimeSnapshot.set(RuntimeSnapshot(recoveryIncomplete = true))
+                refreshStateSnapshot()
+            }
+            return
+        }
+        val decoded = liqiDecoder.decodeBase64Frame(base64Payload, socketId) ?: return
+        val sessionRequest = decoded.msgType == LiqiDecoder.MsgType.REQ &&
+            decoded.method in setOf(".lq.FastTest.authGame", ".lq.FastTest.enterGame", ".lq.FastTest.syncGame")
+        if (sessionRequest || decoded.handTilesSnapshot != null) gameSocketId = socketId
+        if (!sessionRequest && decoded.handTilesSnapshot == null && decoded.lifecycleHint == null) return
 
-        decoded.seatUpdate?.let { newSeat ->
+        val previous = runtimeSnapshot.get()
+        val hint = decoded.lifecycleHint
+        val outside = hint == LiqiDecoder.GameLifecycleHint.IN_LOBBY ||
+            hint == LiqiDecoder.GameLifecycleHint.GAME_ENDED || hint == LiqiDecoder.GameLifecycleHint.GAME_TERMINATED
+        val incomplete = !outside && (sessionRequest || decoded.recoveryIncomplete)
+        val hand = if (outside || sessionRequest) emptyList() else decoded.handTilesSnapshot.orEmpty()
+        val rebuilding = !outside && decoded.seatUpdate != null && decoded.mjaiEvents.isNotEmpty()
+        val snapshot = RuntimeSnapshot(
+            handTiles = hand,
+            roundMeta = decoded.roundMetaSnapshot ?: LiqiDecoder.RoundMeta(),
+            mySeat = if (outside) -1 else liqiDecoder.mySeat,
+            recoveryIncomplete = incomplete || rebuilding
+        )
+        runtimeSnapshot.set(snapshot)
+        if (sessionRequest || incomplete || previous.turn?.let { it.roundId != decoded.roundId || it.step != decoded.step } == true) {
+            autoTouch.cancelAllPending()
+        }
+        if (hint != null) autoTouch.onLifecycleHint(hint)
+        else if (decoded.roundId != null && autoTouch.stage != WebViewAutoTouch.AutoNextStage.IN_GAME && !sessionRequest) {
+            autoTouch.onLifecycleHint(LiqiDecoder.GameLifecycleHint.GAME_STARTED)
+        }
+        refreshStateSnapshot()
+        if (outside) gameSocketId = null
+        val epoch = autoTouch.actionEpoch
+        inferenceExecutor.execute { updateEncoder(decoded, snapshot, outside, epoch) }
+    }
+
+    private fun updateEncoder(decoded: LiqiDecoder.DecodeResult, snapshot: RuntimeSnapshot, outside: Boolean, epoch: Long) {
+        if (outside) {
             encoder?.close()
-            encoder = NativeEncoder(newSeat)
-            Log.i(TAG, "检测到玩家座次 seat=$newSeat，已重建 NativeEncoder")
+            encoder = null
+            return
         }
-
-        decoded.lifecycleHint?.let { hint ->
-            autoTouch.onLifecycleHint(hint)
+        decoded.seatUpdate?.let { seat ->
+            encoder?.close()
+            encoder = NativeEncoder(seat)
+            encoderFailed = false
         }
-
-        var prev = runtimeSnapshot.get()
-        val updatedHand = decoded.handTilesSnapshot?.takeIf { it.isNotEmpty() } ?: prev.handTiles
-        val updatedMeta = decoded.roundMetaSnapshot ?: prev.roundMeta
-        if (updatedHand !== prev.handTiles || updatedMeta !== prev.roundMeta) {
-            prev = prev.copy(handTiles = updatedHand, roundMeta = updatedMeta)
-            runtimeSnapshot.set(prev)
-        }
-
+        if (decoded.recoveryIncomplete || decoded.mjaiEvents.isEmpty()) return
         val activeEncoder = encoder ?: return
-        var lastUpdate: JSONObject? = null
-        for (mjaiJson in decoded.mjaiEvents) {
-            val summaryStr = activeEncoder.update(mjaiJson)
-            lastUpdate = runCatching { JSONObject(summaryStr) }.getOrNull()
+        var summary: JSONObject? = null
+        var lastEvent: JSONObject? = null
+        for (event in decoded.mjaiEvents) {
+            lastEvent = JSONObject(event)
+            if (lastEvent.optString("type") == "start_kyoku") encoderFailed = false
+            if (encoderFailed) continue
+            summary = runCatching { JSONObject(activeEncoder.update(event)) }.getOrNull()
+            encoderFailed = summary?.optBoolean("ok") != true
         }
-
-        if (lastUpdate != null && lastUpdate.optBoolean("ok", false)) {
-            // P1-3: 任意有效 4P 对局事件（即便 can_act == false，如对手摸切/立直/副露）均实时刷新 BeliefNet
-            var newBelief = prev.beliefJson
-            val beliefRunner = beliefRunnerRef.get()
-            if (enableBeliefRadar && beliefRunner != null && beliefRunner.isAvailable) {
-                val obs = activeEncoder.encodeObs(atKanSelect = false)
-                if (obs != null) {
-                    val riichiArr = lastUpdate.optJSONArray("riichi_declared")
-                    val oppRiichi = booleanArrayOf(
-                        riichiArr?.optBoolean(1, false) ?: false,
-                        riichiArr?.optBoolean(2, false) ?: false,
-                        riichiArr?.optBoolean(3, false) ?: false
-                    )
-                    newBelief = beliefRunner.inferBeliefJson(obs, oppRiichi, updatedHand)
-                }
+        if (runtimeSnapshot.get() !== snapshot) return
+        if (encoderFailed) {
+            if (runtimeSnapshot.compareAndSet(snapshot, snapshot.copy(recoveryIncomplete = true))) {
+                autoTouch.cancelAllPending()
+                refreshStateSnapshot()
             }
-
-            var newDecision = prev.decision
-            val canAct = lastUpdate.optBoolean("can_act", false)
-            if (canAct) {
-                val policyRunner = policyRunnerRef.get()
-                if (policyRunner != null && policyRunner.isAvailable) {
-                    val canAnkan = lastUpdate.optBoolean("can_ankan", false)
-                    val canKakan = lastUpdate.optBoolean("can_kakan", false)
-                    val canDaiminkan = lastUpdate.optBoolean("can_daiminkan", false)
-                    val decision = policyRunner.decide(
-                        encoder = activeEncoder,
-                        canAnkan = canAnkan,
-                        canKakan = canKakan,
-                        canDaiminkan = canDaiminkan,
-                        operationCandidates = decoded.operationCandidates,
-                        lastDiscardTile = decoded.lastDiscardTile
-                    )
-                    newDecision = decision
-
-                    if (decision != null && autoTouch.autoPlayEnabled) {
-                        val buttons = collectAvailableButtons(lastUpdate)
-                        autoTouch.executeDecision(decision, updatedHand, buttons, policyRunner)
-                    }
-                }
+            return
+        }
+        val update = summary ?: return
+        val type = lastEvent?.optString("type")
+        if (type == "end_kyoku" || type == "end_game") {
+            runtimeSnapshot.compareAndSet(snapshot, snapshot.copy(recoveryIncomplete = false))
+            refreshStateSnapshot()
+            return
+        }
+        val incomplete = decoded.recoveryIncomplete
+        val hand = snapshot.handTiles
+        val hasOperation = decoded.operationCandidates.any { it.msType > 0 }
+        val canAct = mayRecommend(update.optBoolean("can_act") && hasOperation, incomplete, type,
+            lastEvent?.optInt("actor", -1) ?: -1, snapshot.mySeat)
+        val turn = WebViewAutoTouch.TurnState(decoded.roundId.orEmpty(), decoded.step ?: -1, canAct, incomplete, hand)
+        val actionableSnapshot = snapshot.copy(summaryJson = update, turn = turn, recoveryIncomplete = false)
+        if (!runtimeSnapshot.compareAndSet(snapshot, actionableSnapshot)) return
+        val belief = beliefRunnerRef.get()?.takeIf { enableBeliefRadar && it.isAvailable }?.let { runner ->
+            val flags = update.optJSONArray("riichi_declared")
+            activeEncoder.encodeObs(false)?.let { obs ->
+                runner.inferBeliefJson(obs, BooleanArray(3) { flags?.optBoolean(it + 1) == true }, hand)
             }
-
-            runtimeSnapshot.set(
-                RuntimeSnapshot(
-                    handTiles = updatedHand,
-                    roundMeta = updatedMeta,
-                    summaryJson = lastUpdate,
-                    decision = newDecision,
-                    beliefJson = newBelief
-                )
-            )
+        }
+        val policy = policyRunnerRef.get()
+        val decision = if (canAct && policy?.isAvailable == true && runtimeSnapshot.get() === actionableSnapshot) {
+            policy.decide(activeEncoder, update.optBoolean("can_ankan"), update.optBoolean("can_kakan"),
+                update.optBoolean("can_daiminkan"), decoded.operationCandidates, decoded.lastDiscardTile)
+        } else null
+        if (runtimeSnapshot.compareAndSet(actionableSnapshot, actionableSnapshot.copy(decision = decision, beliefJson = belief))) {
             refreshStateSnapshot()
-        } else if (decoded.lifecycleHint != null) {
-            refreshStateSnapshot()
+            if (decision != null && policy != null) {
+                autoTouch.executeDecision(decision, hand, collectAvailableButtons(update), policy, turn, epoch)
+            }
         }
     }
 
@@ -749,13 +795,15 @@ class MainActivity : AppCompatActivity() {
             .apply()
     }
 
+    @Synchronized
     private fun refreshStateSnapshot() {
         val snap = runtimeSnapshot.get()
         val policyAvail = policyRunnerRef.get()?.isAvailable == true
         val beliefAvail = beliefRunnerRef.get()?.isAvailable == true
         val loading = botLoading
-        val inGame = autoTouch.stage == WebViewAutoTouch.AutoNextStage.IN_GAME || snap.handTiles.isNotEmpty()
+        val inGame = autoTouch.stage == WebViewAutoTouch.AutoNextStage.IN_GAME
 
+        val recoveryHint = if (snap.recoveryIncomplete) "对局恢复中，等待完整同步或下一局" else null
         val state = JSONObject().apply {
             // 与 `gui/web_ui.py::build_state_snapshot()` 严格同构的 status/settings/game/reaction 字段
             put("status", JSONObject().apply {
@@ -775,8 +823,10 @@ class MainActivity : AppCompatActivity() {
                 put("client_type", "ANDROID_WEBVIEW")
                 put("in_game", inGame)
                 put("calculating", false)
-                put("syncing", false)
-                put("error", JSONObject.NULL)
+                put("syncing", snap.recoveryIncomplete)
+                put("recovery_incomplete", snap.recoveryIncomplete)
+                put("recovery_hint", recoveryHint ?: JSONObject.NULL)
+                put("error", recoveryHint ?: JSONObject.NULL)
             })
             put("settings", JSONObject().apply {
                 put("ui_theme", uiTheme)
@@ -810,6 +860,8 @@ class MainActivity : AppCompatActivity() {
                     put("lan_enabled", false)
                     put("lan_pin", JSONObject.NULL)
                     put("capabilities", JSONObject().apply {
+                        put("automation", true)
+                        put("auto_join", true)
                         put("browser_control", true)
                         put("overlay", true)
                         put("proxinject", false)
@@ -840,13 +892,8 @@ class MainActivity : AppCompatActivity() {
         val meta = snap.roundMeta
 
         val riichiArr = snap.summaryJson?.optJSONArray("riichi_declared")
-        val playerReached = JSONArray().apply {
-            for (i in 0..3) {
-                val reached = meta.playerReached.getOrElse(i) { false } ||
-                    (riichiArr?.optBoolean(i, false) ?: false)
-                put(reached)
-            }
-        }
+        val playerReached = JSONArray(mergedReachedByAbsoluteSeat(snap.mySeat, meta.playerReached,
+            List(4) { riichiArr?.optBoolean(it) == true }))
         return JSONObject().apply {
             put("my_tehai", JSONArray(tehaiList))
             put("my_tsumohai", tsumoTile)
@@ -854,7 +901,7 @@ class MainActivity : AppCompatActivity() {
             put("jikaze", meta.jikaze)
             put("kyoku", meta.kyoku)
             put("honba", meta.honba)
-            put("self_seat", liqiDecoder.mySeat)
+            put("self_seat", snap.mySeat)
             put("self_reached", snap.summaryJson?.optBoolean("is_riichi_self", false) ?: false)
             put("player_reached", playerReached)
         }
@@ -937,6 +984,7 @@ class MainActivity : AppCompatActivity() {
             put("platform", JSONObject().apply {
                 put("os", "android")
                 put("device", "onnxruntime-arm64")
+                put("capabilities", JSONObject().put("automation", true).put("auto_join", true))
                 put("lan_enabled", false)
                 put("lan_pin", JSONObject.NULL)
             })

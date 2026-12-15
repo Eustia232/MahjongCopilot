@@ -7,7 +7,6 @@ import android.content.Context
 import android.util.Log
 import java.io.File
 import java.io.FileNotFoundException
-import java.io.FileOutputStream
 import java.nio.FloatBuffer
 import kotlin.math.exp
 
@@ -312,14 +311,16 @@ class PolicyOnnxRunner(context: Context) : AutoCloseable {
      */
     private fun loadModelFromAssets(context: Context, assetPath: String): OrtSession? {
         return try {
-            val modelFile = extractAssetToCache(context, assetPath)
-            val opts = OrtSession.SessionOptions().apply {
-                setIntraOpNumThreads(MobileConfig.ORT_INTRA_OP_THREADS)
-                setInterOpNumThreads(MobileConfig.ORT_INTER_OP_THREADS)
-                setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT)
+            ModelAssetCache.load(File(context.cacheDir, "onnx_models"), assetPath, context.assets::open) { file ->
+                OrtSession.SessionOptions().use { opts ->
+                    opts.setIntraOpNumThreads(MobileConfig.ORT_INTRA_OP_THREADS)
+                    opts.setInterOpNumThreads(MobileConfig.ORT_INTER_OP_THREADS)
+                    opts.setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT)
+                    env.createSession(file.absolutePath, opts).also {
+                        Log.i(TAG, "已离线加载 ONNX 模型 (${file.name}, ${file.length() / 1024} KB)")
+                    }
+                }
             }
-            Log.i(TAG, "已离线加载策略 ONNX 模型 (${modelFile.name}, ${modelFile.length() / 1024} KB)")
-            env.createSession(modelFile.absolutePath, opts)
         } catch (_: FileNotFoundException) {
             Log.w(TAG, "未内置 $assetPath，PolicyOnnxRunner 进入优雅降级模式")
             null
@@ -327,41 +328,6 @@ class PolicyOnnxRunner(context: Context) : AutoCloseable {
             Log.e(TAG, "加载策略 ONNX 模型失败，降级运行: ${e.message}")
             null
         }
-    }
-
-    private fun extractAssetToCache(context: Context, assetPath: String): File {
-        val cacheDir = File(context.cacheDir, "onnx_models").apply { mkdirs() }
-        val fileName = assetPath.substringAfterLast('/')
-        val targetFile = File(cacheDir, fileName)
-
-        val expectedLength = runCatching {
-            context.assets.openFd(assetPath).use { it.length }
-        }.getOrDefault(-1L)
-
-        if (targetFile.exists() && targetFile.length() > 0L &&
-            (expectedLength <= 0L || targetFile.length() == expectedLength)
-        ) {
-            return targetFile
-        }
-
-        val tmpFile = File(cacheDir, "$fileName.tmp")
-        context.assets.open(assetPath).use { input ->
-            FileOutputStream(tmpFile).use { output ->
-                val buffer = ByteArray(64 * 1024)
-                while (true) {
-                    val read = input.read(buffer)
-                    if (read <= 0) break
-                    output.write(buffer, 0, read)
-                }
-                output.flush()
-            }
-        }
-        if (targetFile.exists()) targetFile.delete()
-        if (!tmpFile.renameTo(targetFile)) {
-            tmpFile.copyTo(targetFile, overwrite = true)
-            tmpFile.delete()
-        }
-        return targetFile
     }
 
     override fun close() {

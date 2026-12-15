@@ -24,6 +24,7 @@
 
   // 严格单调递增序号 + FIFO 保序冲刷队列，彻底杜绝 Blob 异步解析导致 REQ/RES 乱序
   let nextSeq = 1;
+  let nextSocketId = Date.now() * 1024;
   let nextFlushSeq = 1;
   const pendingFrames = new Map();
 
@@ -51,9 +52,9 @@
     while (pendingFrames.has(nextFlushSeq)) {
       const item = pendingFrames.get(nextFlushSeq);
       pendingFrames.delete(nextFlushSeq);
-      if (item && item.b64) {
+      if (item && (item.b64 || item.direction === "CLOSE")) {
         try {
-          bridge.onWsFrame(item.seq, item.direction, item.url, item.b64);
+          bridge.onWsFrame(item.seq, item.direction, item.socketId, item.b64);
         } catch (_err) {
           // 静默容错，不影响雀魂主页面正常通信
         }
@@ -62,13 +63,13 @@
     }
   }
 
-  function enqueueFrame(direction, url, rawData) {
+  function enqueueFrame(direction, socketId, rawData) {
     const seq = nextSeq++;
     if (rawData instanceof ArrayBuffer) {
       pendingFrames.set(seq, {
         seq,
         direction,
-        url,
+        socketId,
         b64: uint8ToBase64(new Uint8Array(rawData)),
       });
       flushOrderedQueue();
@@ -77,7 +78,7 @@
       pendingFrames.set(seq, {
         seq,
         direction,
-        url,
+        socketId,
         b64: uint8ToBase64(view),
       });
       flushOrderedQueue();
@@ -89,18 +90,18 @@
           pendingFrames.set(seq, {
             seq,
             direction,
-            url,
+            socketId,
             b64: uint8ToBase64(new Uint8Array(buf)),
           });
           flushOrderedQueue();
         })
         .catch(function () {
-          pendingFrames.set(seq, { seq, direction, url, b64: "" });
+          pendingFrames.set(seq, { seq, direction, socketId, b64: "" });
           flushOrderedQueue();
         });
     } else {
       // 文本帧非雀魂 liqi 二进制协议，直接以空占位跳过保持序号连续
-      pendingFrames.set(seq, { seq, direction, url, b64: "" });
+      pendingFrames.set(seq, { seq, direction, socketId, b64: "" });
       flushOrderedQueue();
     }
   }
@@ -111,12 +112,17 @@
         ? new NativeWebSocket(url, protocols)
         : new NativeWebSocket(url);
 
-    const wsUrl = typeof url === "string" ? url : String(url || "");
+    const socketId = nextSocketId++;
+    ws.addEventListener("close", function () {
+      const seq = nextSeq++;
+      pendingFrames.set(seq, { seq, direction: "CLOSE", socketId, b64: "" });
+      flushOrderedQueue();
+    });
     const origSend = ws.send.bind(ws);
 
     ws.send = function (data) {
       try {
-        enqueueFrame("REQ", wsUrl, data);
+        enqueueFrame("REQ", socketId, data);
       } catch (_err) {
         // 绝不阻塞原生发送
       }
@@ -125,7 +131,7 @@
 
     ws.addEventListener("message", function (event) {
       try {
-        enqueueFrame("RES", wsUrl, event.data);
+        enqueueFrame("RES", socketId, event.data);
       } catch (_err) {
         // 静默容错
       }

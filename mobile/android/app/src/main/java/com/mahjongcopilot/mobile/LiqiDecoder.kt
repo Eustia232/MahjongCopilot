@@ -5,6 +5,7 @@ import android.util.Base64
 import android.util.Log
 import com.google.protobuf.CodedInputStream
 import com.google.protobuf.MessageLite
+import com.mahjongcopilot.mobile.proto.*
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.concurrent.ConcurrentHashMap
@@ -18,7 +19,10 @@ import java.util.concurrent.ConcurrentHashMap
  * 3. 支持 9 字节 XOR 解密 `ActionPrototype.data` 与 `syncGame/enterGame` 的 `gameRestore` 断线重连恢复；
  * 4. 严格维护延迟 `reach_accepted`、宝牌增量去重、非庄家首巡 `tsumo`、雀魂标准理牌排序、真实局况与吃/杠候选透传。
  */
-class LiqiDecoder(context: Context) {
+class LiqiDecoder internal constructor(rpcMapJson: String) {
+    constructor(context: Context) : this(
+        context.assets.open(MobileConfig.RPC_MAP_ASSET_PATH).bufferedReader().use { it.readText() }
+    )
 
     enum class MsgType(val code: Int) {
         NOTIFY(1),
@@ -56,7 +60,11 @@ class LiqiDecoder(context: Context) {
         val roundMetaSnapshot: RoundMeta? = null,
         val operationCandidates: List<OperationCandidate> = emptyList(),
         val lastDiscardTile: String = "",
-        val lifecycleHint: GameLifecycleHint? = null
+        val lifecycleHint: GameLifecycleHint? = null,
+        val seatLocked: Boolean = false,
+        val recoveryIncomplete: Boolean = true,
+        val roundId: String? = null,
+        val step: Int? = null
     )
 
     enum class GameLifecycleHint {
@@ -66,18 +74,27 @@ class LiqiDecoder(context: Context) {
         GAME_TERMINATED
     }
 
-    private data class RpcMeta(val requestType: String, val responseType: String)
-    private data class PendingRpc(val method: String, val responseType: String)
+    private data class PendingRpc(val method: String, val responseType: String, val round: String?)
 
     // 严格对齐 liqi.py 的 9 字节 XOR 密钥
     private val xorKeys = intArrayOf(0x84, 0x5e, 0x4e, 0x42, 0x39, 0xa2, 0x1f, 0x60, 0x1c)
-    private val rpcMap: Map<String, RpcMeta> = loadRpcMap(context)
-    private val pendingResMap = ConcurrentHashMap<Int, PendingRpc>()
+    private val rpcMap = loadRpcMap(rpcMapJson)
+    private data class RpcId(val socket: Long, val id: Int)
+    private val pendingResMap = ConcurrentHashMap<RpcId, PendingRpc>()
 
     // 对局上下文（严格由单线程 inferenceExecutor 顺序访问）
     @Volatile
-    var mySeat: Int = 0
+    var mySeat: Int = -1
         private set
+    val seatLocked get() = mySeat in 0..3
+    private var roundId: String? = null
+    private var step: Int? = null
+    private var historyComplete = false
+    private var syncPending: RpcId? = null
+    val recoveryIncomplete get() = !historyComplete || !seatLocked || syncPending != null
+    private val buffered = mutableListOf<Pair<String, MessageLite>>()
+    private val retiredRounds = mutableSetOf<String>()
+    private var gameUuid = ""
     private var accountId: Long = 0L
     private var lastDiscardActor: Int = 0
     private var lastDiscardTile: String = ""
@@ -106,14 +123,41 @@ class LiqiDecoder(context: Context) {
         bakaze = currentBakaze,
         kyoku = currentKyoku,
         honba = currentHonba,
-        jikaze = windFromIndex((mySeat - currentOya + 4) % 4),
+        jikaze = if (seatLocked) windFromIndex((mySeat - currentOya + 4) % 4) else "?",
         oya = currentOya,
         playerReached = playerReached.toList()
     )
 
     /** 重置会话级状态（断线重连或重新开局时调用） */
     fun resetSession() {
+        onDisconnect()
+        gameUuid = ""
+        mySeat = -1
+        retiredRounds.clear()
+        roundId = null
+        step = null
+    }
+
+    /** Socket closed. The seat belongs to the game, but its action stream needs a new baseline. */
+    fun onDisconnect() {
         pendingResMap.clear()
+        syncPending = null
+        val lastSeenStep = step
+        clearRound()
+        step = lastSeenStep
+        if (gameUuid.isBlank()) mySeat = -1
+    }
+
+    private fun clearRound() {
+        step = null
+        historyComplete = false
+        buffered.clear()
+        currentBakaze = "E"
+        currentKyoku = 1
+        currentOya = 0
+        currentHonba = 0
+        lastDiscardTile = ""
+        lastDiscardActor = 0
         pendingReachAcceptedActor = null
         seenDoraCount = 0
         playerReached.fill(false)
@@ -122,7 +166,7 @@ class LiqiDecoder(context: Context) {
     }
 
     /** 入口：接收来自 `liqi_ws_hook.js` 按序传回的 Base64 二进制帧 */
-    fun decodeBase64Frame(base64Payload: String): DecodeResult? {
+    fun decodeBase64Frame(base64Payload: String, socketId: Long = 0): DecodeResult? {
         if (base64Payload.isBlank()) return null
         val bytes = try {
             Base64.decode(base64Payload, Base64.DEFAULT)
@@ -130,27 +174,28 @@ class LiqiDecoder(context: Context) {
             Log.w(TAG, "Base64 解码失败: ${e.message}")
             return null
         }
-        return decodeRawFrame(bytes)
+        return decodeRawFrame(bytes, socketId)
     }
 
     /** 解码单帧原始 WebSocket 二进制字节流 */
-    fun decodeRawFrame(buf: ByteArray): DecodeResult? {
+    fun decodeRawFrame(buf: ByteArray, socketId: Long = 0): DecodeResult? {
         if (buf.size < 2) return null
         val msgType = MsgType.fromByte(buf[0]) ?: return null
 
-        return when (msgType) {
+        val result = when (msgType) {
             MsgType.NOTIFY -> handleNotify(buf.copyOfRange(1, buf.size))
             MsgType.REQ -> {
                 if (buf.size < 4) return null
-                val msgId = readUint16LE(buf, 1)
+                val msgId = RpcId(socketId, readUint16LE(buf, 1))
                 handleReq(msgId, buf.copyOfRange(3, buf.size))
             }
             MsgType.RES -> {
                 if (buf.size < 4) return null
-                val msgId = readUint16LE(buf, 1)
+                val msgId = RpcId(socketId, readUint16LE(buf, 1))
                 handleRes(msgId, buf.copyOfRange(3, buf.size))
             }
-        }
+        } ?: return null
+        return result.copy(seatLocked = seatLocked, recoveryIncomplete = recoveryIncomplete, roundId = roundId, step = step)
     }
 
     /** 9 字节 XOR 解密（与 `liqi.py::decode` 逐字节等价） */
@@ -168,169 +213,218 @@ class LiqiDecoder(context: Context) {
         val (methodName, bodyBytes) = parseWrapper(payload) ?: return null
         return when (methodName) {
             METHOD_ACTION_PROTOTYPE -> {
-                val proto = parseProtoByName("ActionPrototype", bodyBytes) ?: return null
-                val actionName = invokeStringGetter(proto, "getName")
-                val encryptedBytes = invokeBytesGetter(proto, "getData")
-                val decodedBytes = xorDecode(encryptedBytes)
-                val mjaiEvents = convertActionToMjai(actionName, decodedBytes)
-                DecodeResult(
-                    method = "$methodName:$actionName",
-                    msgType = MsgType.NOTIFY,
-                    mjaiEvents = mjaiEvents,
-                    handTilesSnapshot = currentHand.toList(),
-                    roundMetaSnapshot = currentRoundMeta(),
-                    operationCandidates = lastOperationCandidates,
-                    lastDiscardTile = lastDiscardTile
-                )
+                val proto = parseProtoByName("ActionPrototype", bodyBytes) as? ActionPrototype
+                val method = "$methodName:${proto?.name.orEmpty()}"
+                val oldSeat = mySeat
+                val needsBaseline = !historyComplete
+                val events = mutableListOf<String>()
+                if (proto == null) invalidateHistory()
+                else if (!acceptAction(proto, encrypted = true, events)) return null
+                result(method, MsgType.NOTIFY, events, oldSeat != mySeat || (needsBaseline && historyComplete))
             }
-            METHOD_NOTIFY_GAME_END -> DecodeResult(
-                method = methodName,
-                msgType = MsgType.NOTIFY,
-                lifecycleHint = GameLifecycleHint.GAME_ENDED
-            )
-            METHOD_NOTIFY_GAME_TERMINATE -> DecodeResult(
-                method = methodName,
-                msgType = MsgType.NOTIFY,
-                lifecycleHint = GameLifecycleHint.GAME_TERMINATED
-            )
+            METHOD_NOTIFY_GAME_END, METHOD_NOTIFY_GAME_TERMINATE -> {
+                resetSession()
+                val hint = if (methodName == METHOD_NOTIFY_GAME_END) GameLifecycleHint.GAME_ENDED else GameLifecycleHint.GAME_TERMINATED
+                result(methodName, MsgType.NOTIFY, hint = hint)
+            }
             else -> DecodeResult(method = methodName, msgType = MsgType.NOTIFY)
         }
     }
 
-    private fun handleReq(msgId: Int, payload: ByteArray): DecodeResult? {
+    private fun handleReq(msgId: RpcId, payload: ByteArray): DecodeResult? {
         val (methodName, bodyBytes) = parseWrapper(payload) ?: return null
         val meta = rpcMap[methodName]
-        if (meta != null) {
-            pendingResMap[msgId] = PendingRpc(methodName, meta.responseType)
-        }
-        // 在 authGame / enterGame / syncGame 请求中提前捕获玩家 accountId，便于后续识别自身座次
-        if ((methodName == METHOD_AUTH_GAME || methodName == METHOD_ENTER_GAME || methodName == METHOD_SYNC_GAME) && meta != null) {
-            val reqObj = parseProtoByName(meta.requestType, bodyBytes)
-            if (reqObj != null) {
-                val acc = invokeLongGetter(reqObj, "getAccountId")
-                if (acc > 0L) accountId = acc
+        var requestRound = roundId
+        when (methodName) {
+            METHOD_AUTH_GAME -> {
+                val auth = parseProtoByName("ReqAuthGame", bodyBytes) as? ReqAuthGame
+                if (auth == null || gameUuid.isEmpty() || auth.gameUuid != gameUuid ||
+                    (auth.accountId != 0 && auth.accountId.toUInt().toLong() != accountId)) resetSession()
+                gameUuid = auth?.gameUuid.orEmpty()
+                if (auth != null && auth.accountId != 0) accountId = auth.accountId.toUInt().toLong()
+            }
+            METHOD_SYNC_GAME, METHOD_ENTER_GAME -> {
+                syncPending = msgId
+                if (methodName == METHOD_SYNC_GAME) {
+                    val sync = parseProtoByName("ReqSyncGame", bodyBytes) as? ReqSyncGame
+                    requestRound = sync?.roundId?.ifEmpty { roundId }
+                }
             }
         }
+        if (meta != null) pendingResMap[msgId] = PendingRpc(methodName, meta, requestRound)
         return DecodeResult(method = methodName, msgType = MsgType.REQ)
     }
 
-    private fun handleRes(msgId: Int, payload: ByteArray): DecodeResult? {
+    private fun handleRes(msgId: RpcId, payload: ByteArray): DecodeResult? {
         val pending = pendingResMap.remove(msgId) ?: return null
-        val (_, bodyBytes) = parseWrapper(payload) ?: return null
-        val resObj = parseProtoByName(pending.responseType, bodyBytes)
+        val body = parseWrapper(payload)?.second
+        val resObj = body?.let { parseProtoByName(pending.responseType, it) }
 
         return when (pending.method) {
-            METHOD_OAUTH2_LOGIN, METHOD_FETCH_ACCOUNT_INFO -> {
-                if (resObj != null) {
-                    val acc = invokeLongGetter(resObj, "getAccountId")
-                    if (acc > 0L) accountId = acc
-                }
-                DecodeResult(
-                    method = pending.method,
-                    msgType = MsgType.RES,
-                    lifecycleHint = GameLifecycleHint.IN_LOBBY
-                )
-            }
+            METHOD_OAUTH2_LOGIN -> lobbyResponse(pending.method, (resObj as? ResLogin)?.accountId)
+            METHOD_FETCH_ACCOUNT_INFO -> lobbyResponse(pending.method, (resObj as? ResAccountInfo)?.account?.accountId)
             METHOD_AUTH_GAME -> {
-                val detectedSeat = detectSeatFromResponse(resObj)
-                if (detectedSeat != null) mySeat = detectedSeat
-                DecodeResult(
-                    method = pending.method,
-                    msgType = MsgType.RES,
-                    seatUpdate = detectedSeat,
-                    roundMetaSnapshot = currentRoundMeta(),
-                    lifecycleHint = GameLifecycleHint.GAME_STARTED
-                )
+                val seat = (resObj as? ResAuthGame)?.seatListList?.indexOf(accountId.toInt())
+                if (seat != null && seat in 0..3 && accountId != 0L) {
+                    if (seatLocked && seat != mySeat) clearRound()
+                    val changed = mySeat != seat
+                    mySeat = seat
+                    val events = drainBuffered()
+                    result(pending.method, MsgType.RES, events, changed, GameLifecycleHint.GAME_STARTED)
+                } else {
+                    clearRound()
+                    mySeat = -1
+                    result(pending.method, MsgType.RES)
+                }
             }
             METHOD_SYNC_GAME, METHOD_ENTER_GAME -> {
-                // P1-5: 断线重连响应中同步识别 seat，恢复 snapshot 局况并重放 actions
-                val detectedSeat = detectSeatFromResponse(resObj)
-                if (detectedSeat != null) mySeat = detectedSeat
-                val restoredEvents = extractSyncGameRestoreEvents(resObj)
-                DecodeResult(
-                    method = pending.method,
-                    msgType = MsgType.RES,
-                    mjaiEvents = restoredEvents,
-                    seatUpdate = detectedSeat,
-                    handTilesSnapshot = currentHand.toList(),
-                    roundMetaSnapshot = currentRoundMeta(),
-                    operationCandidates = lastOperationCandidates,
-                    lastDiscardTile = lastDiscardTile,
-                    lifecycleHint = GameLifecycleHint.GAME_STARTED
-                )
+                if (syncPending != msgId) return null
+                syncPending = null
+                val restore = when (resObj) {
+                    is ResSyncGame -> resObj.gameRestore.takeIf { resObj.hasGameRestore() && !resObj.hasError() }
+                    is ResEnterGame -> resObj.gameRestore.takeIf { resObj.hasGameRestore() && !resObj.hasError() }
+                    else -> null
+                }
+                val end = when (resObj) {
+                    is ResSyncGame -> resObj.isEnd
+                    is ResEnterGame -> resObj.isEnd
+                    else -> false
+                }
+                if (end) {
+                    resetSession()
+                    result(pending.method, MsgType.RES, hint = GameLifecycleHint.GAME_ENDED)
+                } else restore(pending, restore, resObj?.let { invokeIntGetter(it, "getStep") } ?: 0)
             }
-            else -> DecodeResult(method = pending.method, msgType = MsgType.RES)
+            else -> DecodeResult(pending.method, MsgType.RES)
         }
     }
 
-    /**
-     * P1-5: 断线重连恢复
-     * 解析 `syncGame/enterGame` 响应中的 `gameRestore.snapshot`（恢复初始局况/宝牌数/手牌）
-     * 并顺序重放 `gameRestore.actions`（未 XOR 加密）。
-     */
-    private fun extractSyncGameRestoreEvents(resObj: MessageLite?): List<String> {
-        if (resObj == null) return emptyList()
+    private fun lobbyResponse(method: String, id: Int?): DecodeResult {
+        if (id == null || id == 0) return DecodeResult(method, MsgType.RES)
+        resetSession()
+        accountId = id.toUInt().toLong()
+        return DecodeResult(method, MsgType.RES, lifecycleHint = GameLifecycleHint.IN_LOBBY)
+    }
+
+    private fun result(method: String, type: MsgType, events: List<String> = emptyList(),
+                       rebuild: Boolean = false, hint: GameLifecycleHint? = null) = DecodeResult(
+        method, type, events, mySeat.takeIf { rebuild && seatLocked }, currentHand.toList(),
+        currentRoundMeta(), lastOperationCandidates, lastDiscardTile, hint
+    )
+
+    private fun invalidateHistory() {
+        historyComplete = false
+        buffered.clear()
+        lastOperationCandidates = emptyList()
+        pendingReachAcceptedActor = null
+    }
+
+    private fun restore(pending: PendingRpc, restore: GameRestore?, serverStep: Int): DecodeResult {
+        val actions = restore?.actionsList.orEmpty()
+        val oldSeat = mySeat
         val events = mutableListOf<String>()
-        try {
-            val restoreObj = invokeObjectGetter(resObj, "getGameRestore") ?: return emptyList()
-
-            // 若包含 snapshot，先按快照恢复基础局况（避免 actions 为空或部分缺失时局况失真）
-            val snapshotObj = invokeObjectGetter(restoreObj, "getSnapshot")
-            if (snapshotObj != null) {
-                restoreFromSnapshot(snapshotObj)
+        var rebuild = false
+        var requiredStep = serverStep
+        val firstRound = actions.indexOfLast { it.name == "ActionNewRound" }
+        if (firstRound >= 0) {
+            val opening = parseProtoByName("ActionNewRound", actions[firstRound].data.toByteArray()) as? ActionNewRound
+            val id = opening?.let(::roundKey)
+            if (id in retiredRounds) return result(pending.method, MsgType.RES, drainBuffered())
+            if (id == roundId) requiredStep = maxOf(requiredStep, step ?: 0)
+            // A healthy encoder already contains the overlapping prefix.
+            if (id != roundId || !historyComplete) {
+                if (id != roundId) roundId?.let(retiredRounds::add)
+                clearRound()
+                roundId = null
+                rebuild = true
             }
-
-            val actionsList = invokeListGetter(restoreObj, "getActionsList")
-            for (actionItem in actionsList) {
-                val actionMsg = actionItem as? MessageLite ?: continue
-                val actionName = invokeStringGetter(actionMsg, "getName")
-                val rawBytes = invokeBytesGetter(actionMsg, "getData")
-                if (actionName.isNotEmpty() && rawBytes.isNotEmpty()) {
-                    events.addAll(convertActionToMjai(actionName, rawBytes))
-                }
-            }
-        } catch (e: Exception) {
-            Log.w(TAG, "解析 gameRestore 失败: ${e.message}")
+        } else if (pending.round != null && pending.round != roundId) {
+            if (pending.round in retiredRounds) return result(pending.method, MsgType.RES, drainBuffered())
+            roundId?.let(retiredRounds::add)
+            clearRound()
+            roundId = pending.round
         }
+        if (restore == null || (actions.isEmpty() && restore.hasSnapshot())) {
+            clearRound()
+        }
+        if (restore != null && restore.hasSnapshot() && !historyComplete && firstRound < 0) {
+            val snapshot = restore.snapshot
+            currentHand.clear()
+            currentHand.addAll(sortMjaiTiles(snapshot.handsList.map(::msTileToMjai)))
+            currentBakaze = windFromChang(snapshot.chang)
+            currentKyoku = snapshot.ju + 1
+            currentOya = snapshot.ju % 4
+            currentHonba = snapshot.ben
+        }
+        for (action in actions.drop(firstRound.coerceAtLeast(0))) acceptAction(action, false, events)
+        if ((step ?: -1) < requiredStep) {
+            invalidateHistory()
+            step = requiredStep
+        }
+        if (historyComplete) events.addAll(drainBuffered()) else events.clear()
+        return result(pending.method, MsgType.RES, events, rebuild || oldSeat != mySeat, GameLifecycleHint.GAME_STARTED)
+    }
+
+    private fun roundKey(round: ActionNewRound): String =
+        round.md5.ifEmpty { round.sha256 }.ifEmpty { "${round.chang}-${round.ju}-${round.ben}" }
+
+    private fun privateSeat(msg: MessageLite): Int? {
+        val operation = invokeObjectGetter(msg, "getOperation") as? OptionalOperationList
+        val seat = when {
+            operation != null && operation.seat in 0..3 && operation.operationListList.any { it.type > 0 } ->
+                operation.seat
+            msg is ActionDealTile && isPrivateTile(msg.tile) -> msg.seat
+            msg is ActionNewRound && msg.tilesCount == 14 && msg.tilesList.all(::isPrivateTile) -> msg.ju
+            else -> null
+        }
+        return seat?.takeIf { it in 0..3 }
+    }
+
+    private fun isPrivateTile(tile: String) = tile != "?" && msTileToMjai(tile) in MJAI_TILE_ORDER
+
+    private fun drainBuffered(): List<String> {
+        if (recoveryIncomplete) return emptyList()
+        val events = buffered.flatMap { (name, msg) -> convertActionToMjai(name, msg) }
+        buffered.clear()
         return events
     }
 
-    /** 从 `gameRestore.snapshot` 恢复基础局况字段 */
-    private fun restoreFromSnapshot(snapshotObj: Any) {
-        val chang = invokeIntGetter(snapshotObj, "getChang")
-        val ju = invokeIntGetter(snapshotObj, "getJu")
-        val ben = invokeIntGetter(snapshotObj, "getBen")
-        currentBakaze = windFromChang(chang)
-        currentOya = ju % 4
-        currentKyoku = ju + 1
-        currentHonba = ben
-        pendingReachAcceptedActor = null
-        playerReached.fill(false)
-
-        val doras = invokeStringListGetter(snapshotObj, "getDorasList")
-        if (doras.isNotEmpty()) {
-            seenDoraCount = doras.size
+    /** Returns false for duplicate or retired actions, which must not trigger another decision. */
+    private fun acceptAction(action: ActionPrototype, encrypted: Boolean, events: MutableList<String>): Boolean {
+        val name = action.name
+        if (name != "ActionNewRound" && step?.let { action.step <= it } == true) return false
+        val bytes = action.data.toByteArray()
+        val msg = parseProtoByName(name, if (encrypted) xorDecode(bytes) else bytes)
+        if (msg is ActionNewRound) {
+            val id = roundKey(msg)
+            if (id in retiredRounds || (id == roundId && step != null)) return false
+            if (roundId != id) roundId?.let(retiredRounds::add)
+            clearRound()
+            roundId = id
+            historyComplete = msg.ju in 0..3 && msg.scoresCount == 4 &&
+                msg.tilesCount in 13..14 && msg.tilesList.all(::isPrivateTile) &&
+                isPrivateTile(msg.dorasList.firstOrNull() ?: msg.dora)
+        } else if (step?.let { action.step != it + 1 } == true) {
+            invalidateHistory()
         }
-
-        // 若 snapshot 内带 players 列表，同步恢复立直状态与自家手牌（后续 actions 重放会继续推进）
-        val players = invokeListGetter(snapshotObj, "getPlayersList")
-        for ((idx, player) in players.withIndex()) {
-            if (player == null || idx !in 0..3) continue
-            val isLiqi = invokeBoolGetter(player, "getIsLiqi") || invokeBoolGetter(player, "getIsWliqi")
-            playerReached[idx] = isLiqi
-            if (idx == mySeat) {
-                val tiles = invokeStringListGetter(player, "getTilesList").map(::msTileToMjai)
-                if (tiles.isNotEmpty()) {
-                    currentHand.clear()
-                    currentHand.addAll(sortMjaiTiles(tiles))
-                }
-            }
+        step = action.step
+        if (msg == null || name !in SUPPORTED_ACTIONS || invokeIntGetter(msg, "getSeat") !in 0..3) {
+            invalidateHistory()
+            return true
         }
+        val seat = privateSeat(msg)
+        if (seat != null) {
+            if (seatLocked && mySeat != seat) invalidateHistory()
+            mySeat = seat
+        }
+        if (historyComplete) {
+            buffered.add(name to msg)
+            events.addAll(drainBuffered())
+        }
+        return true
     }
 
-    /** 将解密后的雀魂 Action Protobuf 转换为标准 MJAI JSON 事件序列 */
-    private fun convertActionToMjai(actionName: String, rawProtoBytes: ByteArray): List<String> {
-        val msg = parseProtoByName(actionName, rawProtoBytes) ?: return emptyList()
+    private fun convertActionToMjai(actionName: String, msg: MessageLite): List<String> {
         val out = mutableListOf<String>()
 
         // 解析当前动作携带的操作候选（供吃/暗杠/加杠多候选精准点击）
@@ -384,15 +478,15 @@ class LiqiDecoder(context: Context) {
 
                 // P0-4(a): 起手牌严格按雀魂规则排序
                 val rawTiles = invokeStringListGetter(msg, "getTilesList").map(::msTileToMjai)
-                val sortedTiles = sortMjaiTiles(rawTiles)
+                val initial13 = sortMjaiTiles(rawTiles.take(13))
+                val extraTsumo = rawTiles.getOrNull(13)
 
                 currentHand.clear()
-                currentHand.addAll(sortedTiles)
+                currentHand.addAll(initial13)
+                extraTsumo?.let(currentHand::add)
 
                 // P0-3: 对齐 game/game_state.py:433-451
                 // 庄家 14 张拆出最后 1 张作为首巡自家 tsumo；非庄家 13 张补发庄家首巡 tsumo ("?")
-                val initial13 = if (sortedTiles.size == 14) sortedTiles.subList(0, 13) else sortedTiles
-                val extraTsumo = if (sortedTiles.size == 14) sortedTiles[13] else null
 
                 val tehais = JSONArray()
                 for (s in 0..3) {
@@ -408,15 +502,12 @@ class LiqiDecoder(context: Context) {
                 val startKyoku = JSONObject().apply {
                     put("type", "start_kyoku")
                     put("bakaze", currentBakaze)
-                    put("dora_marker", doraMarker.ifEmpty { "1m" })
+                    put("dora_marker", doraMarker)
                     put("kyoku", currentKyoku)
                     put("honba", currentHonba)
                     put("kyotaku", liqibang)
                     put("oya", oyaSeat)
-                    put(
-                        "scores",
-                        JSONArray(if (scores.size >= 4) scores.take(4) else listOf(25000, 25000, 25000, 25000))
-                    )
+                    put("scores", JSONArray(scores))
                     put("tehais", tehais)
                 }
                 out.add(startKyoku.toString())
@@ -442,7 +533,7 @@ class LiqiDecoder(context: Context) {
                             put("pai", extraTsumo)
                         }.toString()
                     )
-                } else if (sortedTiles.size == 13) {
+                } else {
                     out.add(
                         JSONObject().apply {
                             put("type", "tsumo")
@@ -684,33 +775,6 @@ class LiqiDecoder(context: Context) {
         }
     }
 
-    /** 从 `authGame / syncGame / enterGame` 响应中识别自身座次 */
-    private fun detectSeatFromResponse(resObj: MessageLite?): Int? {
-        if (resObj == null) return null
-        return try {
-            // 1. 优先读取顶层 seatList
-            val seatList = invokeIntListGetter(resObj, "getSeatListList")
-            if (accountId > 0L && seatList.isNotEmpty()) {
-                val idx = seatList.indexOf(accountId.toInt())
-                if (idx in 0..3) return idx
-            }
-            // 2. 兼容 gameConfig / gameRestore.snapshot.players 中的 accountId
-            val restoreObj = invokeObjectGetter(resObj, "getGameRestore")
-            val snapshotObj = restoreObj?.let { invokeObjectGetter(it, "getSnapshot") }
-            if (snapshotObj != null && accountId > 0L) {
-                val players = invokeListGetter(snapshotObj, "getPlayersList")
-                for ((idx, player) in players.withIndex()) {
-                    if (player == null || idx !in 0..3) continue
-                    val pid = invokeLongGetter(player, "getAccountId")
-                    if (pid == accountId) return idx
-                }
-            }
-            null
-        } catch (_: Exception) {
-            null
-        }
-    }
-
     private fun buildAnkanConsumed(baseTile: String): List<String> = when (baseTile) {
         "5m" -> listOf("5mr", "5m", "5m", "5m")
         "5p" -> listOf("5pr", "5p", "5p", "5p")
@@ -761,19 +825,15 @@ class LiqiDecoder(context: Context) {
         return (buf[offset].toInt() and 0xFF) or ((buf[offset + 1].toInt() and 0xFF) shl 8)
     }
 
-    private fun loadRpcMap(context: Context): Map<String, RpcMeta> {
+    private fun loadRpcMap(text: String): Map<String, String> {
         return try {
-            val text = context.assets.open(MobileConfig.RPC_MAP_ASSET_PATH).bufferedReader().use { it.readText() }
             val json = JSONObject(text)
-            val result = HashMap<String, RpcMeta>(json.length())
+            val result = HashMap<String, String>(json.length())
             val keys = json.keys()
             while (keys.hasNext()) {
                 val key = keys.next()
                 val obj = json.getJSONObject(key)
-                result[key] = RpcMeta(
-                    requestType = obj.optString("requestType", ""),
-                    responseType = obj.optString("responseType", "")
-                )
+                result[key] = obj.getString("responseType")
             }
             result
         } catch (e: Exception) {
@@ -789,18 +849,8 @@ class LiqiDecoder(context: Context) {
     private fun invokeIntGetter(target: Any, method: String): Int =
         runCatching { (target.javaClass.getMethod(method).invoke(target) as? Number)?.toInt() }.getOrNull() ?: 0
 
-    private fun invokeLongGetter(target: Any, method: String): Long =
-        runCatching { (target.javaClass.getMethod(method).invoke(target) as? Number)?.toLong() }.getOrNull() ?: 0L
-
     private fun invokeBoolGetter(target: Any, method: String): Boolean =
         runCatching { target.javaClass.getMethod(method).invoke(target) as? Boolean }.getOrNull() ?: false
-
-    private fun invokeBytesGetter(target: Any, method: String): ByteArray =
-        runCatching {
-            val byteString = target.javaClass.getMethod(method).invoke(target)
-            val toByteArray = byteString.javaClass.getMethod("toByteArray")
-            toByteArray.invoke(byteString) as ByteArray
-        }.getOrNull() ?: ByteArray(0)
 
     private fun invokeObjectGetter(target: Any, method: String): Any? =
         runCatching { target.javaClass.getMethod(method).invoke(target) }.getOrNull()
@@ -815,6 +865,9 @@ class LiqiDecoder(context: Context) {
         invokeListGetter(target, method).mapNotNull { it as? String }
 
     companion object {
+        private val SUPPORTED_ACTIONS = setOf("ActionNewRound", "ActionDealTile", "ActionDiscardTile",
+            "ActionChiPengGang", "ActionAnGangAddGang", "ActionHule", "ActionNoTile", "ActionLiuJu")
+
         private const val TAG = "LiqiDecoder"
         private const val PROTO_PACKAGE = "com.mahjongcopilot.mobile.proto"
         private const val METHOD_ACTION_PROTOTYPE = ".lq.ActionPrototype"
