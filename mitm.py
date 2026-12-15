@@ -14,6 +14,22 @@ import common.utils as utils
 from common.utils import Folder
 from common.log_helper import LOGGER
 
+def _mask_proxy_for_log(value: str) -> str:
+    """脱敏上游代理中的 user:pass@ 认证段，避免启动日志泄露凭据。"""
+    if not value or "@" not in value:
+        return value
+    try:
+        parsed = urlparse(value if "://" in value else "//" + value)
+        if not parsed.hostname:
+            return "***"
+        host = f"[{parsed.hostname}]" if ":" in parsed.hostname else parsed.hostname
+        port = f":{parsed.port}" if parsed.port is not None else ""
+        scheme = f"{parsed.scheme}://" if parsed.scheme else ""
+        return f"{scheme}***:***@{host}{port}"
+    except ValueError:
+        return "***"
+
+
 class WsType:
     """ websocket msg type"""
     START = 1
@@ -182,7 +198,7 @@ class MitmController:
                     confdir=str(self.mitm_config_folder),
                     mode=[f"upstream:{self.upstream_proxy}"],
                 )
-                up_log_str = f" (upstream_proxy={self.upstream_proxy})"
+                up_log_str = f" (upstream_proxy={_mask_proxy_for_log(self.upstream_proxy)})"
             else:
                 opts = options.Options(
                     listen_host="127.0.0.1",

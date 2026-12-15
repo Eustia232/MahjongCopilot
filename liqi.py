@@ -98,7 +98,11 @@ class LiqiProto:
             buf = flow_msg.content
             # from_client = flow_msg.from_client
         result = dict()
-        msg_type = MsgType(buf[0]) # 通信报文类型
+        try:
+            msg_type = MsgType(buf[0])
+        except (IndexError, ValueError):
+            LOGGER.warning("Unknown frame type=%s bytes=%d", buf[0] if buf else None, len(buf))
+            return None
         if msg_type == MsgType.NOTIFY:
             msg_block = fromProtobuf(buf[1:])        # 解析剩余报文结构
             method_name = msg_block[0]['data'].decode()
@@ -144,9 +148,6 @@ class LiqiProto:
                 method_name, liqi_pb2_res = self.res_type.pop(msg_id)
                 proto_obj = liqi_pb2_res.FromString(msg_block[1]['data'])
                 dict_obj = MessageToDict(proto_obj, including_default_value_fields=True)
-            else:
-                LOGGER.error('unknow msg (type=%s): %s', msg_type, buf)
-                return None
         result = {'id': msg_id, 'type': msg_type,
                 'method': method_name, 'data': dict_obj}
         self.tot += 1

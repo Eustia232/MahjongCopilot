@@ -1,8 +1,4 @@
-""" Python wrapper for MJAPI API
-API 文档: https://pastebin.com/wks80EsZ
-密码: EaSXeZycr4
-把文档内容粘贴到测试网址: https://editor.swagger.io/"""
-
+"""MJAPI client."""
 import requests
 
 class MjapiClient:

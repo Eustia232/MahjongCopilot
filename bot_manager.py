@@ -286,7 +286,7 @@ class BotManager:
                 except queue.Empty:
                     time.sleep(0.002)
                 except Exception as e:
-                    LOGGER.error("Error processing msg: %s",e, exc_info=True)
+                    LOGGER.error("Message processing failed: %s", type(e).__name__)
                     self.game_exception = e                    
                 self._loop_post_msg()
                                     
@@ -372,9 +372,10 @@ class BotManager:
             try:
                 liqimsg = self.liqi_parser.parse(msg.content)
             except Exception as e:
-                LOGGER.warning("Failed to parse liqi msg: %s\nError: %s", msg.content, e)
+                LOGGER.warning("Liqi parse failed: bytes=%d error=%s", len(msg.content), type(e).__name__)
                 return
-            liqi_id = liqimsg.get("id")
+            if not liqimsg:
+                return
             liqi_type = liqimsg.get('type')
             liqi_method = liqimsg.get('method')
             # liqi_data = liqimsg['data']
@@ -386,18 +387,16 @@ class BotManager:
             elif (liqi_type, liqi_method) == (liqi.MsgType.RES, liqi.LiqiMethod.oauth2Login):
                 # lobby login msg
                 if self.lobby_flow_id is None:  # record first time in lobby
-                    LOGGER.info("Lobby oauth2Login msg: %s", liqimsg)
-                    LOGGER.info("Lobby login done. lobby flow ID = %s", msg.flow_id)                   
+                    LOGGER.info("Liqi method=%s type=%s bytes=%d", liqi_method, liqi_type, len(msg.content))
                     self.lobby_flow_id = msg.flow_id
                     self.automation.on_lobby_login(liqimsg)                    
                 else:
-                    LOGGER.warning("Lobby flow exists %s, ignoring new lobby flow %s", self.lobby_flow_id, msg.flow_id)
+                    LOGGER.warning("Ignoring duplicate lobby login")
             
             elif (liqi_type, liqi_method) == (liqi.MsgType.REQ, liqi.LiqiMethod.authGame):
                 # Game Start request msg: found game flow, initialize game state
                 if self.game_flow_id is None:
-                    LOGGER.info("authGame msg: %s", liqimsg)
-                    LOGGER.info("Game Started. Game Flow ID=%s", msg.flow_id)
+                    LOGGER.info("Liqi method=%s type=%s bytes=%d", liqi_method, liqi_type, len(msg.content))
                     self.game_flow_id = msg.flow_id
                     self.game_state = GameState(
                         self.bot,
@@ -408,12 +407,12 @@ class BotManager:
                     self.game_exception = None
                     self.automation.on_enter_game()
                 else:
-                    LOGGER.warning("Game flow %s already started. ignoring new game flow %s", self.game_flow_id, msg.flow_id)
+                    LOGGER.warning("Ignoring duplicate game authentication")
                 
             elif msg.flow_id == self.game_flow_id:
                 # Game Flow Message (in-Game message)
                 # Feed msg to game_state for processing with AI bot
-                LOGGER.debug('Game msg: %s', str(liqimsg))
+                LOGGER.debug("Liqi method=%s type=%s bytes=%d", liqi_method, liqi_type, len(msg.content))
                 reaction = self.game_state.input(liqimsg)
                 if reaction:
                     self._do_automation(reaction)
@@ -424,8 +423,7 @@ class BotManager:
             
             elif msg.flow_id == self.lobby_flow_id:
                 LOGGER.debug(
-                    'Lobby msg(suppressed): id=%s, type=%s, method=%s, len=%d',
-                    liqi_id, liqi_type, liqi_method, len(str(liqimsg)))
+                    'Lobby type=%s method=%s bytes=%d', liqi_type, liqi_method, len(msg.content))
                 if liqi_type == liqi.MsgType.RES and liqi_method in (
                     ".lq.Lobby.fetchSeerReport",
                     ".lq.Lobby.fetchGameRecord",
@@ -433,7 +431,7 @@ class BotManager:
                     self._dump_maka_or_record(liqi_method, liqimsg)
 
             else:
-                LOGGER.debug('Other msg (ignored): %s', liqimsg)
+                LOGGER.debug("Liqi method=%s type=%s bytes=%d", liqi_method, liqi_type, len(msg.content))
 
     def _dump_maka_or_record(self, method: str, liqimsg: dict):
         """将 MAKA 分析报告 (fetchSeerReport) 与牌谱 (fetchGameRecord) 自动落盘为 JSON。"""

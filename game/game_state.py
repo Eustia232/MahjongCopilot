@@ -142,7 +142,7 @@ class GameState:
         try:
             self._belief_state = _libriichi_4p.state.PlayerState(self.seat)
         except Exception as exc:  # pylint: disable=broad-exception-caught
-            LOGGER.warning("Failed to init belief PlayerState(seat=%s): %s", self.seat, exc)
+            LOGGER.warning("Failed to init belief PlayerState(seat=%s): %s", self.seat, type(exc).__name__)
             self._belief_state = None
 
     def _run_belief_inference(self) -> None:
@@ -175,7 +175,7 @@ class GameState:
             with self._belief_lock:
                 self._latest_belief = result
         except Exception as exc:  # pylint: disable=broad-exception-caught
-            LOGGER.warning("Belief sidecar inference skipped due to error: %s", exc)
+            LOGGER.warning("Belief sidecar inference skipped: %s", type(exc).__name__)
 
     def _sync_belief_radar(self) -> None:
         """将 mjai_pending_input_msgs 中尚未喂入旁路的新事件增量同步到独立 PlayerState。
@@ -209,7 +209,7 @@ class GameState:
                 if ev.get("type") not in BELIEF_SKIP_INFER_EVENT_TYPES:
                     has_in_round_event = True
             except Exception as exc:  # pylint: disable=broad-exception-caught
-                LOGGER.warning("Belief PlayerState update failed on %s: %s", ev.get("type"), exc)
+                LOGGER.warning("Belief PlayerState update failed on %s: %s", ev.get("type"), type(exc).__name__)
 
         if has_in_round_event and not self.is_ms_syncing:
             self._run_belief_inference()
@@ -317,9 +317,9 @@ class GameState:
                     if liqi_data['data']['operation']['seat'] != self.seat:
                         LOGGER.warning("operation seat %s != self.seat %s", liqi_data['data']['operation']['seat'], self.seat)
                     if 'operationList' not in liqi_data['data']['operation']:
-                        LOGGER.warning("No operation List: %s", liqi_data['data']['operation'])
+                        LOGGER.warning("No operation list")
             else:
-                LOGGER.warning("No data in liqi_data: %s", liqi_data)
+                LOGGER.warning("No action data")
             
             if liqi_data['name'] == LiqiAction.NewRound:
                 self.kyoku_state.first_round = True
@@ -344,7 +344,7 @@ class GameState:
         
         # unexpected message
         else:
-            LOGGER.warning('Other liqi msg (ignored): %s', liqi_msg)
+            LOGGER.warning('Ignored method=%s type=%s', liqi_method, liqi_type)
             return None        
         
     
@@ -356,7 +356,7 @@ class GameState:
         sync_msgs = LiqiProto().parse_syncGame(liqi_data)
         reacts = []
         for msg in sync_msgs:
-            LOGGER.debug("sync msg: %s", msg)
+            LOGGER.debug("Sync method=%s", msg.get("method"))
             react = self.input(msg)
             reacts.append(react)
         LOGGER.debug('Finished syncing game')
@@ -746,13 +746,13 @@ class GameState:
                 return None
         try:
             if len(self.mjai_pending_input_msgs) == 1:
-                LOGGER.info("Bot in: %s", self.mjai_pending_input_msgs[0])
+                LOGGER.info("Bot input type=%s", self.mjai_pending_input_msgs[0].get("type"))
                 output_reaction = self.mjai_bot.react(self.mjai_pending_input_msgs[0])
             else:
-                LOGGER.info("Bot in (batch):\n%s", '\n'.join(str(m) for m in self.mjai_pending_input_msgs))
+                LOGGER.info("Bot input count=%d", len(self.mjai_pending_input_msgs))
                 output_reaction = self.mjai_bot.react_batch(self.mjai_pending_input_msgs)
         except Exception as e:
-            LOGGER.error("Bot react error: %s", e, exc_info=True)
+            LOGGER.error("Bot react error: %s", type(e).__name__)
             output_reaction = None
         self.mjai_pending_input_msgs = [] # clear intput queue
         self._belief_fed_count = 0
@@ -760,7 +760,7 @@ class GameState:
         if output_reaction is None:
             return None
         else:
-            LOGGER.info("Bot out: %s", output_reaction)
+            LOGGER.info("Bot response available=%s", bool(output_reaction))
             if self.game_mode == GameMode.MJ3P:
                 is_3p = True
             else:
