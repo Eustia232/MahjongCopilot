@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-import importlib.util
+import os
 import json
 from pathlib import Path
 import subprocess
@@ -36,9 +36,20 @@ from game.game_state import GameState
 from liqi import LiqiAction, LiqiMethod, MsgType
 
 
-BELIEF_CODEC_PATH = Path(r"C:\tmp\zc211-exp\breakthrough\akasha_v3\belief_codec.py")
-REAL_BELIEF_CKPT = Path(r"C:\deepseek\tianshan\MahjongCopilot\models\akasha_v3_belief_net.pth")
-EXPORT_DIR = Path(r"C:\tmp\zc211-exp\mobile_onnx_export")
+@pytest.fixture
+def belief_checkpoint(tmp_path):
+    supplied = os.environ.get("MJC_BELIEF_MODEL_PATH")
+    if supplied:
+        path = Path(supplied)
+        assert path.is_file(), "MJC_BELIEF_MODEL_PATH must point to a checkpoint"
+        return path
+    with torch.random.fork_rng():
+        torch.manual_seed(211)
+        model = BeliefNet(obs_channels=1012, conv_channels=4, num_blocks=1)
+    path = tmp_path / "tiny_belief.pth"
+    torch.save({"obs_channels": 1012, "conv_channels": 4, "num_blocks": 1,
+                "model": model.state_dict()}, path)
+    return path
 
 
 # ==================== 1. 三端 common/utils.py 跨平台回归 ====================
@@ -281,33 +292,28 @@ def test_aka_tile_normalization_and_danger_tiles():
     assert all(d["prob"] >= DANGER_TILE_THRESHOLD for d in res["danger_tiles"])
 
 
-@pytest.mark.skipif(
-    not (REAL_BELIEF_CKPT.is_file() and BELIEF_CODEC_PATH.is_file()),
-    reason="真权重或参考 belief_codec.py 在当前环境不可用",
-)
-def test_real_belief_weights_parity_with_belief_codec():
-    """真权重前向与 belief_codec.py 严格数值对拍，最大误差 < 1e-6。"""
-    spec = importlib.util.spec_from_file_location("ref_belief_codec", str(BELIEF_CODEC_PATH))
-    ref_mod = importlib.util.module_from_spec(spec)
-    assert spec and spec.loader
-    spec.loader.exec_module(ref_mod)
-
-    ckpt = torch.load(str(REAL_BELIEF_CKPT), map_location="cpu", weights_only=False)
-    ref_net = ref_mod.BeliefNet(
-        obs_channels=ckpt["obs_channels"],
-        conv_channels=ckpt["conv_channels"],
-        num_blocks=ckpt["num_blocks"],
-    ).eval()
+def test_belief_checkpoint_reference_parity(belief_checkpoint):
+    """Compare the loader and sidecar to an independent composition of encoder and heads."""
+    ckpt = torch.load(belief_checkpoint, map_location="cpu", weights_only=True)
+    ref_net = BeliefNet(obs_channels=ckpt["obs_channels"], conv_channels=ckpt["conv_channels"],
+                        num_blocks=ckpt["num_blocks"]).eval()
     ref_net.load_state_dict(ckpt["model"], strict=True)
 
-    our_net = load_belief_net_from_checkpoint(REAL_BELIEF_CKPT, device=torch.device("cpu"))
+    our_net = load_belief_net_from_checkpoint(belief_checkpoint, device=torch.device("cpu"))
 
     rng = np.random.default_rng(42)
     obs_np = rng.standard_normal((1, ckpt["obs_channels"], 34)).astype(np.float32)
     obs_t = torch.from_numpy(obs_np)
 
     with torch.no_grad():
-        ref_probs = ref_net.logits_to_probs(ref_net.forward_logits(obs_t))
+        encoded = ref_net.encoder(obs_t)
+        pooled = torch.cat([encoded.mean(-1), encoded.max(-1).values], dim=1)
+        features = ref_net.global_proj(pooled)
+        ref_probs = {
+            "shanten": ref_net.shanten_head(features).view(1, 3, 7).softmax(-1),
+            "furiten": ref_net.furiten_head(features).sigmoid(),
+            "waits": ref_net.waits_head(ref_net.tile_proj(encoded)).sigmoid(),
+        }
         our_logits = our_net.forward_logits(obs_t)
 
     shanten_diff = float((ref_probs["shanten"] - torch.softmax(our_logits["shanten_logits"], dim=-1)).abs().max())
@@ -318,7 +324,7 @@ def test_real_belief_weights_parity_with_belief_codec():
     assert furiten_diff < 1e-6
 
     # 同时验证 Sidecar 完整输出与参考数学公式误差 < 1e-4（舍入到 4/6 位小数内）
-    sidecar = BeliefNetSidecar(model_path=str(REAL_BELIEF_CKPT), device=torch.device("cpu"))
+    sidecar = BeliefNetSidecar(model_path=str(belief_checkpoint), device=torch.device("cpu"))
     out = sidecar.predict(obs_np[0], opp_riichi=(True, False, False), my_hand_tiles=["1m", "5sr", "E"])
     assert out is not None
     ref_shanten = ref_probs["shanten"][0].numpy()
@@ -619,25 +625,23 @@ def test_onnx_weight_only_fp16_synthetic_roundtrip(tmp_path):
         assert float(np.max(np.abs(pt_v - ort_v))) < 5e-3
 
 
-@pytest.mark.skipif(
-    not (
-        (EXPORT_DIR / "akasha_v3_belief_net_fp16.onnx").is_file()
-        and (EXPORT_DIR / "zc211_bplus1_S3_fp16.onnx").is_file()
-    ),
-    reason="本机导出的移动端 ONNX 文件尚未生成或不在 CI 环境",
-)
-def test_exported_mobile_onnx_cpu_ort_contract():
-    """校验本机实跑导出的 BeliefNet 与 S3 FP16 ONNX 的 CPU ORT 张量签名与非法掩码。"""
+def test_exported_mobile_onnx_cpu_ort_contract(tmp_path, belief_checkpoint):
+    """Exercise the production Belief and S3 export wrappers with portable model fixtures."""
     import onnxruntime as ort
+    from tools.export_mobile_onnx import BeliefNetOnnxWrapper, PolicyS3OnnxWrapper, _export_and_compress_onnx
 
     rng = np.random.default_rng(123)
     obs = rng.standard_normal((2, 1012, 34)).astype(np.float32)
-
-    # 1. BeliefNet
-    b_sess = ort.InferenceSession(
-        str(EXPORT_DIR / "akasha_v3_belief_net_fp16.onnx"),
-        providers=["CPUExecutionProvider"],
-    )
+    net = load_belief_net_from_checkpoint(belief_checkpoint, device=torch.device("cpu"))
+    belief = BeliefNetOnnxWrapper(net).eval()
+    inputs = (torch.from_numpy(obs[:1]),)
+    outputs = ["shanten_prob", "waits_prob", "furiten_prob"]
+    supplied = os.environ.get("MJC_BELIEF_ONNX_PATH")
+    belief_path = Path(supplied) if supplied else tmp_path / "belief.onnx"
+    if not supplied:
+        _export_and_compress_onnx(belief, inputs, ["obs"], outputs,
+                                  {name: {0: "batch"} for name in ["obs", *outputs]}, belief_path)
+    b_sess = ort.InferenceSession(str(belief_path), providers=["CPUExecutionProvider"])
     assert [i.name for i in b_sess.get_inputs()] == ["obs"]
     assert [o.name for o in b_sess.get_outputs()] == ["shanten_prob", "waits_prob", "furiten_prob"]
     shanten, waits, furiten = b_sess.run(["shanten_prob", "waits_prob", "furiten_prob"], {"obs": obs})
@@ -646,9 +650,24 @@ def test_exported_mobile_onnx_cpu_ort_contract():
     assert furiten.shape == (2, 3) and furiten.dtype == np.float32
     assert np.allclose(shanten.sum(axis=-1), 1.0, atol=1e-4)
 
-    # 2. Policy S3
+    if not supplied or os.environ.get("MJC_BELIEF_MODEL_PATH"):
+        with torch.no_grad():
+            reference = belief(torch.from_numpy(obs))
+        for output, expected in zip((shanten, waits, furiten), reference):
+            np.testing.assert_allclose(output, expected.numpy(), atol=5e-3)
+
+    # Exercise the production mask and dueling-head math with a tiny policy.
+    policy_path = tmp_path / "policy.onnx"
+    with torch.random.fork_rng():
+        torch.manual_seed(211)
+        brain = torch.nn.Sequential(torch.nn.AdaptiveAvgPool1d(1), torch.nn.Flatten())
+        dqn = torch.nn.Module()
+        dqn.net = torch.nn.Linear(1012, 47)
+    policy = PolicyS3OnnxWrapper(brain, dqn)
+    _export_and_compress_onnx(policy, (*inputs, torch.ones(1, 46)), ["obs", "mask"], ["q_values"],
+                              {n: {0: "batch"} for n in ("obs", "mask", "q_values")}, policy_path)
     s3_sess = ort.InferenceSession(
-        str(EXPORT_DIR / "zc211_bplus1_S3_fp16.onnx"),
+        str(policy_path),
         providers=["CPUExecutionProvider"],
     )
     assert [i.name for i in s3_sess.get_inputs()] == ["obs", "mask"]
@@ -657,5 +676,8 @@ def test_exported_mobile_onnx_cpu_ort_contract():
     mask[:, [0, 5, 45]] = 1.0
     (q_vals,) = s3_sess.run(["q_values"], {"obs": obs, "mask": mask})
     assert q_vals.shape == (2, 46) and q_vals.dtype == np.float32
+    with torch.no_grad():
+        reference_q = policy(torch.from_numpy(obs), torch.from_numpy(mask)).numpy()
+    np.testing.assert_allclose(q_vals, reference_q, atol=5e-3)
     assert np.all(np.isfinite(q_vals))
     assert np.allclose(q_vals[mask < 0.5], -1e4, atol=1e-3)

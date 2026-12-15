@@ -6,6 +6,7 @@ import os
 import re
 import shutil
 import zipfile
+from pathlib import PureWindowsPath
 from enum import Enum,auto
 import requests
 
@@ -118,7 +119,8 @@ class Updater:
             try:
                 self.update_status = UpdateStatus.CHECKING
                 res = requests.get(self.urlbase + VERSION_FILE, timeout=10)
-                self.web_version = res.text
+                res.raise_for_status()
+                self.web_version = res.text.strip()
                 LOGGER.debug("Check update: Local version=%s, Web version=%s", self.local_version, self.web_version)
                 if self.is_webversion_newer():
                     self.update_status = UpdateStatus.NEW_VERSION
@@ -139,17 +141,20 @@ class Updater:
     
     def is_webversion_newer(self) -> bool:
         """ check if web version is newer than local version"""        
-        try:
-            if self.web_version:
-                # convert a.b.c to 000a000b000c and compare
-                local_v_int = int(''.join(f"{part:0>4}" for part in self.local_version.split(".")))
-                web_v_int = int(''.join(f"{part:0>4}" for part in self.web_version.split(".")))
-                if web_v_int > local_v_int:
-                    return True
-        except: #pylint:disable=bare-except
-            return False
-        
-        
+        def version_key(value):
+            if not isinstance(value, str) or len(value) > 256:
+                return None
+            match = re.fullmatch(r"v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?(?:\+[0-9A-Za-z.-]+)?", value.strip())
+            if not match:
+                return None
+            major, minor, patch, suffix = match.groups()
+            labels = tuple((0, int(part)) if part.isdigit() else (1, part)
+                           for part in suffix.split(".")) if suffix else ()
+            return int(major), int(minor), int(patch), suffix is None, labels
+
+        local, remote = version_key(self.local_version), version_key(self.web_version)
+        return local is not None and remote is not None and remote > local
+
     def download_file(self, fname:str) -> str:
         """ download file and update progress (blocking)
         Params:
@@ -180,9 +185,18 @@ class Updater:
         """
         f_path = os.path.dirname(fname)
         extract_path = utils.sub_folder(f_path) / Folder.UPDATE
-        if extract_path.exists():
-            shutil.rmtree(extract_path)
         with zipfile.ZipFile(fname, 'r') as zip_ref:
+            for member in zip_ref.infolist():
+                path = PureWindowsPath(member.filename)
+                if path.anchor or ".." in path.parts or any(
+                    ":" in part or part.endswith((".", " ")) or PureWindowsPath(part).is_reserved()
+                    for part in path.parts
+                ):
+                    raise ValueError("Unsafe update archive path")
+            if extract_path.is_symlink():
+                raise ValueError("Unsafe update directory")
+            if extract_path.exists():
+                shutil.rmtree(extract_path)
             zip_ref.extractall(extract_path)
         return str(extract_path)
     
@@ -227,7 +241,7 @@ class Updater:
             exec_name = os.path.basename(exec_path)
             root_folder = str(utils.sub_folder("."))
             update_folder = str(utils.sub_folder(Folder.TEMP)/Folder.UPDATE)
-            cmd = f"""
+            cmd = rf"""
             @echo off
             echo Updating {exec_name} ...
             timeout /t 3 /nobreak

@@ -638,6 +638,7 @@
       </div>
     </header>
 
+    <div id="recovery-banner" role="status" hidden>牌局状态恢复中，已暂停推荐与自动操作，等待完整同步或下一局。</div>
     <div id="err-banner" class="err-banner"></div>
 
     <main class="grid">
@@ -843,11 +844,11 @@
           <label class="switch"><input id="s-belief-overlay" type="checkbox"><span class="slider"></span></label>
         </div>
         <div class="field"><label>Akagi OT URL</label><input id="s-akagi-url" type="text" /></div>
-        <div class="field"><label>Akagi OT API Key</label><input id="s-akagi-key" type="text" /></div>
+        <div class="field"><label>Akagi OT API Key</label><input id="s-akagi-key" type="password" autocomplete="new-password" oninput="delete this.dataset.clear" /><button type="button" onclick="markCredentialForRemoval('s-akagi-key')">清除</button></div>
         <div class="field"><label>MJAPI URL</label><input id="s-mjapi-url" type="text" /></div>
         <div class="form-grid">
           <div class="field"><label>MJAPI User</label><input id="s-mjapi-user" type="text" /></div>
-          <div class="field"><label>MJAPI Secret</label><input id="s-mjapi-secret" type="text" /></div>
+          <div class="field"><label>MJAPI Secret</label><input id="s-mjapi-secret" type="password" autocomplete="new-password" oninput="delete this.dataset.clear" /><button type="button" onclick="markCredentialForRemoval('s-mjapi-secret')">清除</button></div>
         </div>
         <div class="field"><label>MJAPI Model</label><input id="s-mjapi-model" type="text" /></div>
       </div>
@@ -1103,6 +1104,12 @@ async function submitPin() {
   }
 }
 
+function modelCategory(model) {
+  if (model.category) return model.category;
+  if (/belief|radar/i.test(model.name)) return 'belief';
+  return /3p|sanma/i.test(model.name) ? '3p' : '4p';
+}
+
 function onModelChange(val) {
   sendAction('select_model', { model_file: val }).then(res => {
     if (res && res.ok) showToast('切换模型: ' + val);
@@ -1123,6 +1130,20 @@ function switchTab(tabId, btn) {
   document.querySelectorAll('.tab-btn').forEach(b => b.classList.remove('active'));
   document.getElementById(tabId).classList.add('active');
   btn.classList.add('active');
+}
+
+function resetCredential(id, configured) {
+  const input = document.getElementById(id);
+  input.value = '';
+  input.placeholder = configured ? '已配置（留空保留原值）' : '未配置';
+  delete input.dataset.clear;
+}
+
+function markCredentialForRemoval(id) {
+  const input = document.getElementById(id);
+  input.value = '';
+  input.dataset.clear = 'true';
+  input.placeholder = '保存后清除';
 }
 
 function openSettingsModal() {
@@ -1161,19 +1182,19 @@ function openSettingsModal() {
     `<option value="${escHtml(t)}" ${t === cfg.model_type ? 'selected' : ''}>${escHtml(t)}</option>`
   ).join('');
 
-  const optHtml = (cur) => `<option value="">(空)</option>` + models.map(m =>
+  const optHtml = (cur, category) => `<option value="">(空)</option>` + models.filter(m => modelCategory(m) === category).map(m =>
     `<option value="${escHtml(m.name)}" ${m.name === cur ? 'selected' : ''}>[${escHtml(m.badge)}] ${escHtml(m.name)}</option>`
   ).join('');
-  document.getElementById('s-model-4p').innerHTML = optHtml(cfg.model_file);
-  document.getElementById('s-model-3p').innerHTML = optHtml(cfg.model_file_3p);
+  document.getElementById('s-model-4p').innerHTML = optHtml(cfg.model_file, '4p');
+  document.getElementById('s-model-3p').innerHTML = optHtml(cfg.model_file_3p, '3p');
   document.getElementById('s-belief-radar').checked = !!cfg.enable_belief_radar;
   document.getElementById('s-belief-overlay').checked = !!cfg.enable_belief_overlay;
 
   document.getElementById('s-akagi-url').value = cfg.akagi_ot_url || '';
-  document.getElementById('s-akagi-key').value = cfg.akagi_ot_apikey || '';
+  resetCredential('s-akagi-key', cfg.akagi_ot_apikey_configured);
   document.getElementById('s-mjapi-url').value = cfg.mjapi_url || '';
   document.getElementById('s-mjapi-user').value = cfg.mjapi_user || '';
-  document.getElementById('s-mjapi-secret').value = cfg.mjapi_secret || '';
+  resetCredential('s-mjapi-secret', cfg.mjapi_secret_configured);
   document.getElementById('s-mjapi-model').value = cfg.mjapi_model_select || '';
 
   document.getElementById('s-rand-move').checked = !!cfg.auto_random_move;
@@ -1217,9 +1238,11 @@ async function saveFullSettings() {
     model_file: document.getElementById('s-model-4p').value,
     model_file_3p: document.getElementById('s-model-3p').value,
     akagi_ot_url: document.getElementById('s-akagi-url').value,
+    clear_akagi_ot_apikey: document.getElementById('s-akagi-key').dataset.clear === 'true',
     akagi_ot_apikey: document.getElementById('s-akagi-key').value,
     mjapi_url: document.getElementById('s-mjapi-url').value,
     mjapi_user: document.getElementById('s-mjapi-user').value,
+    clear_mjapi_secret: document.getElementById('s-mjapi-secret').dataset.clear === 'true',
     mjapi_secret: document.getElementById('s-mjapi-secret').value,
     mjapi_model_select: document.getElementById('s-mjapi-model').value,
     auto_random_move: document.getElementById('s-rand-move').checked,
@@ -1396,6 +1419,19 @@ function renderState(data) {
   const cfg = data.settings || {};
   const plat = (data.meta && data.meta.platform) || {};
 
+  const caps = plat.capabilities || {};
+  for (const [id, hidden] of [['auto', caps.automation === false], ['join', caps.auto_join === false]]) {
+    document.getElementById('sw-' + id).closest('.ctrl-row').style.display = hidden ? 'none' : '';
+    const tab = document.getElementById('tab-' + id);
+    const button = document.querySelector(".tab-btn[onclick*='tab-" + id + "']");
+    button.style.display = hidden ? 'none' : '';
+    if (hidden && tab.classList.contains('active')) {
+      switchTab('tab-general', document.querySelector(".tab-btn[onclick*='tab-general']"));
+    }
+    tab.style.display = hidden ? 'none' : '';
+  }
+  document.getElementById('recovery-banner').hidden =
+    !(st.recovery_incomplete === true || data.recovery_incomplete === true);
   applyAppearance(cfg.ui_theme || 'linear', cfg.ui_color_mode || 'dark', !!cfg.ui_show_tooltips);
 
   setPill('pill-mitm', st.mitm_running ? `:${cfg.mitm_port}` : 'MITM OFF', st.mitm_running ? 'ok' : 'warn');
@@ -1441,7 +1477,7 @@ function renderState(data) {
   }
 
   // 模型列表指纹 Diff
-  const models = data.models || [];
+  const models = (data.models || []).filter(m => modelCategory(m) === '4p');
   const mKey = models.map(m => m.name).join('|') + '::' + cfg.model_file;
   if (mKey !== lastFingerprints.models) {
     lastFingerprints.models = mKey;

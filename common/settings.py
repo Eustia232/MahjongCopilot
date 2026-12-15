@@ -1,6 +1,12 @@
 """ Settings file and options """
 
 import json
+import os
+import tempfile
+import zipfile
+from functools import lru_cache
+import threading
+from pathlib import Path
 from typing import Callable
 from .log_helper import LOGGER
 from .lan_str import LanStr, LAN_OPTIONS
@@ -15,10 +21,49 @@ UI_COLOR_MODE_WHITELIST: frozenset[str] = frozenset({"dark", "light", "auto"})
 DEFAULT_UI_THEME: str = "linear"
 DEFAULT_UI_COLOR_MODE: str = "dark"
 
+@lru_cache(maxsize=128)
+def _has_belief_heads(path, size, mtime_ns):
+    """Read only bounded tensor-name metadata, without unpickling the checkpoint."""
+    try:
+        with zipfile.ZipFile(path) as archive:
+            for member in archive.infolist():
+                if member.filename.endswith("/data.pkl") and member.file_size <= 2**20:
+                    metadata = archive.read(member)
+                    return b"shanten_head.weight" in metadata and b"waits_head.weight" in metadata
+    except (OSError, zipfile.BadZipFile):
+        pass
+    return False
+
+
+def model_category(path) -> str:
+    path = Path(path)
+    stem = path.stem.lower()
+    if "belief" in stem or "radar" in stem:
+        return "belief"
+    stat = path.stat()
+    if _has_belief_heads(path.resolve(), stat.st_size, stat.st_mtime_ns):
+        return "belief"
+    return "3p" if "3p" in stem or "sanma" in stem else "4p"
+
+
+def local_model_files():
+    root = Path(utils.sub_file(".", utils.Folder.MODEL))
+    return sorted(p for p in root.glob("*.pth") if p.is_file() and p.resolve().parent == root)
+
+
+def recommended_model(saved):
+    available = {p.name for p in local_model_files() if model_category(p) == "4p"}
+    for name in (saved, "zc211_M00_3seed_king.pth", "zc211_bplus1_S3_single.pth", "mortal.pth"):
+        if isinstance(name, str) and name in available:
+            return name
+    return min(available, default="mortal.pth")
+
+
 class Settings:
     """ Settings class to load and save settings to json file"""
     def __init__(self, json_file:str=DEFAULT_SETTING_FILE) -> None:
-        self._json_file = json_file
+        self._json_file = Path(utils.sub_file(".", json_file))
+        self._state_lock = threading.RLock()
         self._settings_dict:dict = self.load_json()        
         # read settings or set default values
         # variable names must match keys in json, for saving later
@@ -51,7 +96,7 @@ class Settings:
         self.model_type:str = self._get_value("model_type", "Local")
         """ model type: local, mjapi"""
         # for local model
-        self.model_file:str = self._get_value("model_file", "mortal.pth")
+        self.model_file:str = recommended_model(self._settings_dict.get("model_file"))
         self.model_file_3p:str = self._get_value("model_file_3p", "mortal_3p.pth")
         # akagi ot model
         self.akagi_ot_url:str = self._get_value("akagi_ot_url", "")
@@ -86,9 +131,11 @@ class Settings:
     def load_json(self) -> dict:
         """ Load settings from json file into dict"""
         try:
-            full  = utils.sub_file(".", self._json_file)
+            full = self._json_file
             with open(full, 'r',encoding='utf-8') as file:
-                settings_dict:dict = json.load(file)
+                settings_dict = json.load(file)
+                if not isinstance(settings_dict, dict):
+                    raise ValueError("settings must be an object")
         except Exception as e:
             LOGGER.warning("Error loading settings. Will use defaults. Error: %s", e)
             settings_dict = {}
@@ -98,11 +145,21 @@ class Settings:
     def save_json(self):
         """ Save settings into json file"""
         # save all non-private variables (not starting with "_") into dict
-        settings_to_save = {key: value for key, value in self.__dict__.items()
-                            if not key.startswith('_') and not callable(value)}
-        with open(self._json_file, 'w', encoding='utf-8') as file:
-            json.dump(settings_to_save, file, indent=4, separators=(', ', ': '))
-    
+        with self._state_lock:
+            values = {k: v for k, v in vars(self).items() if not k.startswith("_") and not callable(v)}
+            path = None
+            try:
+                with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=self._json_file.parent,
+                                                 delete=False) as file:
+                    path = Path(file.name)
+                    json.dump(values, file, indent=4)
+                    file.flush()
+                    os.fsync(file.fileno())
+                os.replace(path, self._json_file)
+            finally:
+                if path is not None:
+                    path.unlink(missing_ok=True)
+
     def _get_value(self, key:str, default_value:any, validator:Callable[[any],bool]=None) -> any:
         """ Get value from settings dictionary, or return default_value if error"""
         try:
@@ -112,8 +169,7 @@ class Settings:
             if validator(value):
                 return value
             else:
-                LOGGER.warning("setting %s uses default value '%s' because original value '%s' is invalid"
-                    , key, default_value, value)
+                LOGGER.warning("Invalid setting %s, using default", key)
                 return default_value
         except Exception as e:
             LOGGER.warning("setting '%s' use default value '%s' due to error: %s", key, default_value,e)

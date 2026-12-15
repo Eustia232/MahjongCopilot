@@ -1,12 +1,12 @@
-"""Pytest 跨平台轻量 CI 适配层（仅在无原生二进制依赖的 Ubuntu CI 环境中注入最小 stub）。
+"""Lightweight test doubles for missing CI dependencies.
 
-注意：
-- 本机 Windows 完整环境存在真实 `libriichi` / `playwright` / `mitmproxy` 时，本模块不会覆盖任何真实包；
-- 仅在 Ubuntu 轻量 CI 隔离了 Windows `.pyd` 且未安装重型浏览器/代理依赖时，注入最小模块占位以保障纯 CPU 契约测试可正常收集并运行。
+MJC_ISOLATE_NATIVE=1 also enables the libriichi double on Windows without moving the
+installed extension. MJC_STRICT_RELEASE_TESTS=1 makes any skipped test fail the run.
 """
 
 from __future__ import annotations
 
+import os
 import importlib.util
 import sys
 import types
@@ -20,7 +20,7 @@ def _module_available(name: str) -> bool:
 
 
 def _install_libriichi_stub_if_missing() -> None:
-    if _module_available("libriichi") or _module_available("riichi"):
+    if os.environ.get("MJC_ISOLATE_NATIVE") != "1" and (_module_available("libriichi") or _module_available("riichi")):
         return
 
     mod = types.ModuleType("libriichi")
@@ -122,3 +122,9 @@ def _install_optional_gui_stubs_if_missing() -> None:
 _install_libriichi_stub_if_missing()
 _install_playwright_stub_if_missing()
 _install_optional_gui_stubs_if_missing()
+
+def pytest_sessionfinish(session, exitstatus):
+    if os.environ.get("MJC_STRICT_RELEASE_TESTS") == "1":
+        reporter = session.config.pluginmanager.get_plugin("terminalreporter")
+        if reporter and reporter.stats.get("skipped"):
+            session.exitstatus = 1

@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import hmac
 import json
+import math
+import time
 import os
 import re
 import secrets
@@ -30,6 +32,8 @@ from common.settings import (
     DEFAULT_UI_COLOR_MODE,
     DEFAULT_UI_THEME,
     Settings,
+    local_model_files,
+    model_category,
     UI_COLOR_MODE_WHITELIST,
     UI_THEME_WHITELIST,
 )
@@ -46,6 +50,9 @@ MAX_POST_BODY_BYTES = 65536
 TILE_CACHE_CONTROL = "public, max-age=86400"
 LAN_PIN_LENGTH = 6
 LAN_TOKEN_BYTES = 24
+LAN_PIN_TTL = 300
+LAN_FAILURE_LIMIT = 5
+LAN_LOCK_SECONDS = 60
 APP_WINDOW_SIZE = "1180,780"
 
 # 合法 SVG 牌面文件名正则：仅允许字母、数字、连字符，禁止斜杠/点号穿越
@@ -124,15 +131,12 @@ def _find_free_port(preferred: int = DEFAULT_PORT, host: str = "127.0.0.1") -> i
 
 
 def _list_local_models() -> List[Dict[str, Any]]:
-    model_dir = Path(utils.sub_folder(Folder.MODEL))
-    if not model_dir.exists():
-        return []
-    out: List[Dict[str, Any]] = []
-    for p in sorted(model_dir.glob("*.pth")):
+    out = []
+    for p in local_model_files():
         name = p.name
-        size_mb = round(p.stat().st_size / (1024 * 1024), 1)
-        badge = "3-Seed 王者" if "M00" in name or "3seed" in name.lower() else ("3P" if "3p" in name.lower() else "4P")
-        out.append({"name": name, "size_mb": size_mb, "badge": badge})
+        category = model_category(p)
+        badge = "3-Seed 王者" if category == "4p" and "3seed" in name.lower() else category.upper()
+        out.append({"name": name, "category": category, "size_mb": round(p.stat().st_size / 2**20, 1), "badge": badge})
     return out
 
 
@@ -287,7 +291,49 @@ def _has_belief_radar_capability(bm: BotManager) -> bool:
     return True
 
 
-def build_state_snapshot(
+def mask_proxy(value):
+    if "@" not in value:
+        return value
+    try:
+        parsed = urlparse(value if "://" in value else "//" + value)
+        if not parsed.hostname:
+            return "***"
+        host = parsed.hostname
+        if ":" in host:
+            host = f"[{host}]"
+        port = f":{parsed.port}" if parsed.port is not None else ""
+        scheme = f"{parsed.scheme}://" if parsed.scheme else ""
+        return f"{scheme}***:***@{host}{port}"
+    except ValueError:
+        return "***"
+
+
+def _display_belief(belief):
+    if not belief:
+        return None
+
+    def tile_probs(items):
+        return [{k: item[k] for k in ("tile", "prob") if k in item} for item in items]
+
+    display = {k: belief[k] for k in ("enabled", "mode", "infer_ms", "joint_risk_34") if k in belief}
+    display["hand_risks"] = {tile: risk for tile, risk in belief.get("hand_risks", {}).items()
+                             if tile in MJAI_TILE_INDEX_34 or tile in AKA_DORA_NORMALIZE_MAP}
+    display["danger_tiles"] = tile_probs(belief.get("danger_tiles", []))
+    display["opponents"] = []
+    for opponent in belief.get("opponents", []):
+        entry = {k: opponent[k] for k in ("rel_seat", "label", "riichi", "tenpai_prob",
+                                          "expected_shanten", "furiten_prob") if k in opponent}
+        entry["top_waits"] = tile_probs(opponent.get("top_waits", []))
+        display["opponents"].append(entry)
+    return display
+
+
+def build_state_snapshot(st, bm, *, is_local_request=True, lan_pin=None):
+    with st._state_lock:
+        return _snapshot(st, bm, is_local_request=is_local_request, lan_pin=lan_pin)
+
+
+def _snapshot(
     st: Settings,
     bm: BotManager,
     *,
@@ -324,11 +370,11 @@ def build_state_snapshot(
     belief_payload = _extract_belief_payload(st, bm, gi)
 
     err = bm.get_game_error() or bm.main_thread_exception
-    err_str = str(err) if err else None
+    err_str = type(err).__name__ if err else None
 
     lan_enabled = bool(getattr(st, "enable_lan_companion", False))
 
-    return {
+    snapshot = {
         "status": {
             "bot_created": bm.is_bot_created(),
             "bot_loading": bool(bm.is_loading_bot),
@@ -349,17 +395,18 @@ def build_state_snapshot(
             "ms_url": str(st.ms_url),
             "enable_chrome_ext": bool(st.enable_chrome_ext),
             "mitm_port": int(st.mitm_port),
-            "upstream_proxy": str(st.upstream_proxy or ""),
+            "upstream_proxy": mask_proxy(st.upstream_proxy or ""),
+            "upstream_proxy_has_auth": "@" in (st.upstream_proxy or ""),
             "enable_proxinject": bool(st.enable_proxinject),
             "language": str(st.language),
             "model_type": str(st.model_type),
             "model_file": str(st.model_file),
             "model_file_3p": str(st.model_file_3p),
             "akagi_ot_url": str(st.akagi_ot_url or ""),
-            "akagi_ot_apikey": str(st.akagi_ot_apikey or ""),
+            "akagi_ot_apikey_configured": bool(st.akagi_ot_apikey),
             "mjapi_url": str(st.mjapi_url or ""),
             "mjapi_user": str(st.mjapi_user or ""),
-            "mjapi_secret": str(st.mjapi_secret or ""),
+            "mjapi_secret_configured": bool(st.mjapi_secret),
             "mjapi_models": list(st.mjapi_models or []),
             "mjapi_model_select": str(st.mjapi_model_select or ""),
             "enable_overlay": bool(st.enable_overlay),
@@ -395,6 +442,8 @@ def build_state_snapshot(
                 "lan_enabled": lan_enabled,
                 "lan_pin": lan_pin if (lan_enabled and is_local_request) else None,
                 "capabilities": {
+                    "automation": True,
+                    "auto_join": True,
                     "browser_control": True,
                     "overlay": True,
                     "proxinject": sys.platform == "win32",
@@ -407,6 +456,101 @@ def build_state_snapshot(
         "reaction": reaction_payload,
         "belief": belief_payload,
     }
+
+    if is_local_request:
+        return snapshot
+    platform = snapshot["meta"]["platform"]
+    return {
+        "status": {k: snapshot["status"][k] for k in (
+            "in_game", "syncing", "calculating", "bot_modes", "bot_created", "bot_loading")},
+        "settings": {k: snapshot["settings"][k] for k in (
+            "ui_theme", "ui_color_mode", "ui_show_tooltips", "enable_belief_radar",
+            "enable_belief_overlay", "enable_overlay", "enable_automation", "auto_join_game")},
+        "meta": {"platform": {"lan_pin": None, "capabilities": {
+            k: platform["capabilities"][k] for k in ("belief_radar", "automation", "auto_join")}}},
+        "game": game_payload, "reaction": reaction_payload,
+        "belief": _display_belief(belief_payload),
+    }
+
+
+BOOL_FIELDS = set("""auto_launch_browser enable_chrome_ext enable_proxinject ui_show_tooltips
+enable_belief_radar enable_belief_overlay overlay_follow_theme enable_lan_companion auto_idle_move
+auto_random_move auto_dahai_drag clear_mjapi_secret clear_akagi_ot_apikey""".split())
+INT_RANGES = {"browser_width": (320, 7680), "browser_height": (240, 4320), "mitm_port": (1000, 65535),
+              "ai_randomize_choice": (0, 5), "auto_join_level": (0, 4)}
+FLOAT_RANGES = {"auto_reply_emoji_rate": (0, 1), "delay_random_lower": (0, math.inf),
+                "delay_random_upper": (0, math.inf)}
+ENUM_FIELDS = {"ui_theme": UI_THEME_WHITELIST, "ui_color_mode": UI_COLOR_MODE_WHITELIST,
+               "model_type": MODEL_TYPE_STRINGS, "language": LAN_OPTIONS, "auto_join_mode": GAME_MODES}
+BOT_FIELDS = set("""model_type model_file model_file_3p akagi_ot_url akagi_ot_apikey mjapi_url
+mjapi_user mjapi_secret mjapi_model_select""".split())
+
+
+class InvalidSetting(ValueError):
+    """A field-level error safe to return to clients."""
+
+
+def validate_model(name, category):
+    available = {m["name"]: m["category"] for m in _list_local_models()}
+    if name not in available:
+        raise InvalidSetting("model not in local models whitelist")
+    if available[name] != category:
+        raise InvalidSetting(f"Expected {category} policy, selected {available[name]} model")
+
+
+def pending_settings(st, req):
+    pending = {}
+    for key, value in req.items():
+        if key == "action":
+            continue
+        if key in BOOL_FIELDS:
+            if type(value) is not bool:
+                raise InvalidSetting(f"invalid {key}")
+        elif key in INT_RANGES or key in FLOAT_RANGES:
+            try:
+                if type(value) is bool or (key in INT_RANGES and isinstance(value, float) and not value.is_integer()):
+                    raise ValueError
+                value = int(value) if key in INT_RANGES else float(value)
+                lo, hi = (INT_RANGES if key in INT_RANGES else FLOAT_RANGES)[key]
+                if not math.isfinite(value) or not lo <= value <= hi:
+                    raise ValueError
+            except (TypeError, ValueError, OverflowError):
+                raise InvalidSetting(f"invalid {key}") from None
+        elif key in ENUM_FIELDS or key in BOT_FIELDS or key in ("upstream_proxy", "ms_url"):
+            if not isinstance(value, str):
+                raise InvalidSetting(f"invalid {key}")
+            value = value.strip()
+            if key in ENUM_FIELDS and value not in ENUM_FIELDS[key]:
+                raise InvalidSetting(f"invalid {key}")
+            if key in ("model_file", "model_file_3p") and value:
+                validate_model(value, "4p" if key == "model_file" else "3p")
+            if key == "upstream_proxy":
+                if value == mask_proxy(st.upstream_proxy):
+                    continue
+                if "***:***@" in value:
+                    raise InvalidSetting("stale proxy settings, reopen settings to refresh")
+            if key == "mjapi_model_select" and st.mjapi_models and value not in st.mjapi_models:
+                raise InvalidSetting("invalid mjapi_model_select")
+            if key in ("ms_url", "akagi_ot_url", "mjapi_url", "upstream_proxy") and (value or key == "ms_url"):
+                try:
+                    url = urlparse(value)
+                    schemes = ("http", "https", "socks5", "socks5h") if key == "upstream_proxy" else ("http", "https")
+                    if url.scheme not in schemes or not url.hostname or url.port == 0:
+                        raise ValueError
+                except ValueError:
+                    raise InvalidSetting(f"invalid {key}") from None
+        else:
+            raise InvalidSetting("unknown settings field")
+        pending[key] = value
+    for key in ("akagi_ot_apikey", "mjapi_secret"):
+        if pending.pop("clear_" + key, False):
+            pending[key] = ""
+        elif pending.get(key) == "":
+            del pending[key]
+    if pending.get("delay_random_lower", st.delay_random_lower) > pending.get("delay_random_upper", st.delay_random_upper):
+        raise InvalidSetting("invalid delay range")
+    return {k: v for k, v in pending.items() if v != getattr(st, k)}
+
 
 
 def _find_platform_browser_candidates(platform_name: Optional[str] = None) -> List[str]:
@@ -469,13 +613,58 @@ class ModernWebGUI:
         self.bind_host = "0.0.0.0" if bool(getattr(setting, "enable_lan_companion", False)) else "127.0.0.1"
         self.port = _find_free_port(port, host=self.bind_host)
         self._stop_event = threading.Event()
-        self._state_lock = threading.Lock()
+        self._state_lock = setting._state_lock
         self._server: Optional[ThreadingHTTPServer] = None
         self._app_proc: Optional[subprocess.Popen] = None
-        self._lan_pin: Optional[str] = (
-            _generate_lan_pin() if bool(getattr(setting, "enable_lan_companion", False)) else None
-        )
+        self._lan_pin = None
+        self._pin_issued = 0.0
+        self._pin_failures = 0
+        self._locked_until = 0.0
         self._auth_tokens: set[str] = set()
+
+    def _reset_pairing(self):
+        self._lan_pin = None
+        self._auth_tokens.clear()
+        self._pin_failures = 0
+        self._locked_until = 0.0
+
+    def _rotate_pin(self):
+        previous = self._lan_pin
+        while self._lan_pin == previous:
+            self._lan_pin = _generate_lan_pin()
+        self._pin_issued = time.monotonic()
+
+    def _current_pin(self):
+        if self.st.enable_lan_companion and (not self._lan_pin or time.monotonic() - self._pin_issued >= LAN_PIN_TTL):
+            self._rotate_pin()
+        return self._lan_pin
+
+    def _pair(self, pin):
+        with self._state_lock:
+            if not self.st.enable_lan_companion:
+                return {"ok": False, "error": "lan companion disabled"}, HTTPStatus.FORBIDDEN
+            now = time.monotonic()
+            if now < self._locked_until:
+                return {"ok": False, "error": "try again later"}, HTTPStatus.TOO_MANY_REQUESTS
+            if not self._lan_pin or now - self._pin_issued >= LAN_PIN_TTL:
+                self._rotate_pin()
+                return {"ok": False, "error": "invalid pin"}, HTTPStatus.UNAUTHORIZED
+            if not isinstance(pin, str) or not pin.isascii() or not hmac.compare_digest(pin, self._lan_pin):
+                self._pin_failures += 1
+                if self._pin_failures >= LAN_FAILURE_LIMIT:
+                    self._locked_until = now + LAN_LOCK_SECONDS
+                    self._pin_failures = 0
+                return {"ok": False, "error": "invalid pin"}, HTTPStatus.UNAUTHORIZED
+            token = secrets.token_urlsafe(LAN_TOKEN_BYTES)
+            self._auth_tokens.add(token)
+            self._rotate_pin()
+            self._pin_failures = 0
+            return {"ok": True, "token": token}, HTTPStatus.OK
+
+    def _snapshot(self, local):
+        with self._state_lock:
+            return build_state_snapshot(self.st, self.bm, is_local_request=local,
+                                        lan_pin=self._current_pin() if local else None)
 
     def _is_origin_allowed(self, origin: str, host_header: str, lan_enabled: bool) -> bool:
         """校验 POST 请求 Origin，防止跨站 CSRF。"""
@@ -569,14 +758,10 @@ class ModernWebGUI:
                     return
 
                 if parsed_path == "/api/state":
-                    if not self._check_api_auth():
-                        return
-                    snapshot = build_state_snapshot(
-                        st,
-                        bm,
-                        is_local_request=self._is_local_client(),
-                        lan_pin=gui._lan_pin,
-                    )
+                    with state_lock:
+                        if not self._check_api_auth():
+                            return
+                        snapshot = gui._snapshot(self._is_local_client())
                     self._send_json(snapshot)
                     return
 
@@ -584,25 +769,12 @@ class ModernWebGUI:
 
             def do_POST(self):  # pylint: disable=invalid-name
                 parsed_path = urlparse(self.path).path
-                lan_enabled = bool(getattr(st, "enable_lan_companion", False))
 
                 # 局域网 PIN 换 Token 鉴权端点
                 if parsed_path == "/api/auth":
-                    if not lan_enabled and not self._is_local_client():
-                        self._send_json({"ok": False, "error": "lan companion disabled"}, HTTPStatus.FORBIDDEN)
-                        return
                     req = self._read_json_body()
-                    if req is None:
-                        return
-                    pin = str(req.get("pin") or "").strip()
-                    expected_pin = gui._lan_pin or ""
-                    if not expected_pin or not hmac.compare_digest(pin, expected_pin):
-                        self._send_json({"ok": False, "error": "invalid pin"}, HTTPStatus.UNAUTHORIZED)
-                        return
-                    token = secrets.token_urlsafe(LAN_TOKEN_BYTES)
-                    with state_lock:
-                        gui._auth_tokens.add(token)
-                    self._send_json({"ok": True, "token": token})
+                    if req is not None:
+                        self._send_json(*gui._pair(req.get("pin")))
                     return
 
                 if parsed_path != "/api/action":
@@ -611,13 +783,6 @@ class ModernWebGUI:
 
                 origin = (self.headers.get("Origin") or "").strip()
                 host_hdr = (self.headers.get("Host") or "").strip()
-                if not gui._is_origin_allowed(origin, host_hdr, lan_enabled):
-                    self._send_json({"ok": False, "error": "forbidden origin"}, HTTPStatus.FORBIDDEN)
-                    return
-
-                if not self._check_api_auth():
-                    return
-
                 req = self._read_json_body()
                 if req is None:
                     return
@@ -625,6 +790,17 @@ class ModernWebGUI:
                 action = req.get("action")
                 try:
                     with state_lock:
+                        if not gui._is_origin_allowed(origin, host_hdr, st.enable_lan_companion):
+                            self._send_json({"ok": False, "error": "forbidden origin"}, HTTPStatus.FORBIDDEN)
+                            return
+                        if not self._check_api_auth():
+                            return
+                        if not self._is_local_client() and action in (
+                            "shutdown", "open_log_folder", "save_settings", "start_browser",
+                            "select_model", "toggle_lan_companion",
+                        ):
+                            self._send_json({"ok": False, "error": "local action required"}, HTTPStatus.FORBIDDEN)
+                            return
                         if action == "start_browser":
                             if not bm.browser.is_running() and bm.get_game_client_type() != GameClientType.PROXY:
                                 bm.start_browser()
@@ -674,142 +850,27 @@ class ModernWebGUI:
                             st.overlay_follow_theme = bool(req.get("value"))
                             st.save_json()
                         elif action == "toggle_lan_companion":
-                            enabled = bool(req.get("value"))
-                            st.enable_lan_companion = enabled
-                            if enabled and not gui._lan_pin:
-                                gui._lan_pin = _generate_lan_pin()
-                            st.save_json()
+                            pending = pending_settings(st, {"enable_lan_companion": req.get("value")})
+                            gui._commit_settings(pending)
                         elif action == "select_model":
-                            model_file = str(req.get("model_file") or "").strip()
-                            allowed_names = {m["name"] for m in _list_local_models()}
-                            if (not model_file) or ("/" in model_file) or ("\\" in model_file) or (model_file not in allowed_names):
-                                self._send_json({"ok": False, "error": "model not in local models whitelist"}, HTTPStatus.BAD_REQUEST)
-                                return
-                            st.model_type = "Local"
-                            st.model_file = model_file
-                            st.save_json()
+                            model_file = req.get("model_file")
+                            if not isinstance(model_file, str):
+                                raise InvalidSetting("invalid model name")
+                            validate_model(model_file, "4p")
+                            gui._commit_settings({"model_type": "Local", "model_file": model_file})
                             bm.set_bot_update()
                         elif action == "save_settings":
-                            need_bot_reload = False
-                            need_restart_mitm = False
-                            allowed_names = {""} | {m["name"] for m in _list_local_models()}
-
-                            if "auto_launch_browser" in req:
-                                st.auto_launch_browser = bool(req["auto_launch_browser"])
-                            if "browser_width" in req and "browser_height" in req:
-                                bw, bh = int(req["browser_width"]), int(req["browser_height"])
-                                if 320 <= bw <= 7680 and 240 <= bh <= 4320:
-                                    st.browser_width, st.browser_height = bw, bh
-                            if "ms_url" in req and str(req["ms_url"]).strip():
-                                st.ms_url = str(req["ms_url"]).strip()
-                            if "enable_chrome_ext" in req:
-                                st.enable_chrome_ext = bool(req["enable_chrome_ext"])
-                            if "mitm_port" in req:
-                                mp = int(req["mitm_port"])
-                                if st.valid_mitm_port(mp) and mp != st.mitm_port:
-                                    st.mitm_port = mp
-                                    need_restart_mitm = True
-                            if "upstream_proxy" in req:
-                                up = str(req["upstream_proxy"]).strip()
-                                if up != st.upstream_proxy:
-                                    st.upstream_proxy = up
-                                    need_restart_mitm = True
-                            if "enable_proxinject" in req:
-                                pi = bool(req["enable_proxinject"])
-                                if pi != st.enable_proxinject:
-                                    st.enable_proxinject = pi
-                                    need_restart_mitm = True
-                            if "language" in req and req["language"] in LAN_OPTIONS:
-                                st.language = str(req["language"])
-
-                            # 外观、读牌雷达与局域网副屏配置
-                            if "ui_theme" in req:
-                                val = str(req["ui_theme"]).strip()
-                                if val not in UI_THEME_WHITELIST:
-                                    self._send_json({"ok": False, "error": "invalid ui_theme"}, HTTPStatus.BAD_REQUEST)
-                                    return
-                                st.ui_theme = val
-                            if "ui_color_mode" in req:
-                                val = str(req["ui_color_mode"]).strip()
-                                if val not in UI_COLOR_MODE_WHITELIST:
-                                    self._send_json({"ok": False, "error": "invalid ui_color_mode"}, HTTPStatus.BAD_REQUEST)
-                                    return
-                                st.ui_color_mode = val
-                            if "ui_show_tooltips" in req:
-                                st.ui_show_tooltips = bool(req["ui_show_tooltips"])
-                            if "enable_belief_radar" in req:
-                                st.enable_belief_radar = bool(req["enable_belief_radar"])
-                            if "enable_belief_overlay" in req:
-                                st.enable_belief_overlay = bool(req["enable_belief_overlay"])
-                            if "overlay_follow_theme" in req:
-                                st.overlay_follow_theme = bool(req["overlay_follow_theme"])
-                            if "enable_lan_companion" in req:
-                                lan_val = bool(req["enable_lan_companion"])
-                                if lan_val != bool(getattr(st, "enable_lan_companion", False)):
-                                    need_restart_mitm = True
-                                st.enable_lan_companion = lan_val
-                                if lan_val and not gui._lan_pin:
-                                    gui._lan_pin = _generate_lan_pin()
-
-                            # AI 模型配置
-                            if "model_type" in req and req["model_type"] in MODEL_TYPE_STRINGS:
-                                if st.model_type != req["model_type"]:
-                                    st.model_type = str(req["model_type"])
-                                    need_bot_reload = True
-                            for mf_key in ("model_file", "model_file_3p"):
-                                if mf_key in req:
-                                    val = str(req[mf_key] or "").strip()
-                                    if ("/" in val) or ("\\" in val) or (val not in allowed_names):
-                                        self._send_json({"ok": False, "error": f"{mf_key} not in whitelist"}, HTTPStatus.BAD_REQUEST)
-                                        return
-                                    if getattr(st, mf_key) != val:
-                                        setattr(st, mf_key, val)
-                                        need_bot_reload = True
-                            for str_key in ("akagi_ot_url", "akagi_ot_apikey", "mjapi_url", "mjapi_user", "mjapi_secret", "mjapi_model_select"):
-                                if str_key in req:
-                                    val = str(req[str_key] or "").strip()
-                                    if getattr(st, str_key) != val:
-                                        setattr(st, str_key, val)
-                                        need_bot_reload = True
-
-                            # 自动打牌与拟人化
-                            if "auto_idle_move" in req:
-                                st.auto_idle_move = bool(req["auto_idle_move"])
-                            if "auto_random_move" in req:
-                                st.auto_random_move = bool(req["auto_random_move"])
-                            if "auto_dahai_drag" in req:
-                                st.auto_dahai_drag = bool(req["auto_dahai_drag"])
-                            if "ai_randomize_choice" in req:
-                                st.ai_randomize_choice = max(0, min(5, int(req["ai_randomize_choice"])))
-                            if "auto_reply_emoji_rate" in req:
-                                st.auto_reply_emoji_rate = max(0.0, min(1.0, float(req["auto_reply_emoji_rate"])))
-                            if "delay_random_lower" in req:
-                                st.delay_random_lower = max(0.0, float(req["delay_random_lower"]))
-                            if "delay_random_upper" in req:
-                                st.delay_random_upper = max(st.delay_random_lower, float(req["delay_random_upper"]))
-
-                            # 自动续局
-                            if "auto_join_level" in req:
-                                lv = int(req["auto_join_level"])
-                                if 0 <= lv <= 4:
-                                    st.auto_join_level = lv
-                            if "auto_join_mode" in req and req["auto_join_mode"] in GAME_MODES:
-                                st.auto_join_mode = str(req["auto_join_mode"])
-
-                            st.save_json()
-                            if need_bot_reload:
+                            pending = pending_settings(st, req)
+                            gui._commit_settings(pending)
+                            reload_bot = bool(BOT_FIELDS.intersection(pending))
+                            if reload_bot:
                                 bm.set_bot_update()
-                            snapshot = build_state_snapshot(
-                                st,
-                                bm,
-                                is_local_request=self._is_local_client(),
-                                lan_pin=gui._lan_pin,
-                            )
                             self._send_json({
                                 "ok": True,
-                                "need_restart_mitm": need_restart_mitm,
-                                "reloading_bot": need_bot_reload,
-                                "state": snapshot,
+                                "need_restart_mitm": bool({"mitm_port", "upstream_proxy", "enable_proxinject",
+                                                           "enable_lan_companion"}.intersection(pending)),
+                                "reloading_bot": reload_bot,
+                                "state": gui._snapshot(True),
                             })
                             return
                         elif action == "open_log_folder":
@@ -818,28 +879,38 @@ class ModernWebGUI:
                         elif action == "shutdown":
                             stop_event.set()
                         else:
-                            self._send_json({"ok": False, "error": f"unknown action: {action}"}, HTTPStatus.BAD_REQUEST)
+                            self._send_json({"ok": False, "error": "unknown action"}, HTTPStatus.BAD_REQUEST)
                             return
 
-                    snapshot = build_state_snapshot(
-                        st,
-                        bm,
-                        is_local_request=self._is_local_client(),
-                        lan_pin=gui._lan_pin,
-                    )
+                        snapshot = gui._snapshot(self._is_local_client())
                     self._send_json({"ok": True, "state": snapshot})
+                except InvalidSetting as e:
+                    self._send_json({"ok": False, "error": str(e)}, HTTPStatus.BAD_REQUEST)
                 except Exception as e:
-                    LOGGER.error("Web UI action %s failed: %s", action, e, exc_info=True)
-                    self._send_json({"ok": False, "error": str(e)}, HTTPStatus.INTERNAL_SERVER_ERROR)
+                    LOGGER.error("Web UI action failed: %s", type(e).__name__)
+                    self._send_json({"ok": False, "error": "action failed"}, HTTPStatus.INTERNAL_SERVER_ERROR)
 
         return _Handler
+
+    def _commit_settings(self, pending):
+        old = {key: getattr(self.st, key) for key in pending}
+        try:
+            for key, value in pending.items():
+                setattr(self.st, key, value)
+            self.st.save_json()
+        except Exception:
+            for key, value in old.items():
+                setattr(self.st, key, value)
+            raise
+        if "enable_lan_companion" in pending:
+            self._reset_pairing()
 
     def start_server_only(self) -> str:
         """启动本地/局域网 HTTP 服务（默认仅绑定 127.0.0.1；开启局域网副屏时绑定 0.0.0.0）。"""
         lan_enabled = bool(getattr(self.st, "enable_lan_companion", False))
         self.bind_host = "0.0.0.0" if lan_enabled else "127.0.0.1"
-        if lan_enabled and not self._lan_pin:
-            self._lan_pin = _generate_lan_pin()
+        with self._state_lock:
+            self._current_pin()
         self._server = ThreadingHTTPServer((self.bind_host, self.port), self._make_handler())
         self.port = int(self._server.server_address[1])
         t = threading.Thread(target=self._server.serve_forever, name="WebUIThread", daemon=True)
@@ -852,8 +923,6 @@ class ModernWebGUI:
         url = self.start_server_only()
         LOGGER.info("Modern Web UI listening at %s (bind=%s)", url, self.bind_host)
         print(f"\n[MahjongCopilot Next] Web UI 已启动: {url}")
-        if self._lan_pin and self.bind_host == "0.0.0.0":
-            print(f"[MahjongCopilot Next] 局域网副屏已启用，6 位配对 PIN: {self._lan_pin}")
         print("[MahjongCopilot Next] 请在窗口点击「退出」按钮或按 Ctrl+C 结束程序。\n", flush=True)
         self._app_proc = _launch_desktop_app_window(url)
 

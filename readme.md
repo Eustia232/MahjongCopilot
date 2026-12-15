@@ -51,13 +51,19 @@ playwright install chromium
 | `MahjongCopilot-Next-android-arm64-offline.apk` | ~52.3 MB | **Android 真机安装包**：内置双 FP16 ONNX 离线大包，装完即用 |
 | `akasha_v3_belief_net_fp16.onnx` & `zc211_bplus1_S3_fp16.onnx` | 6.4 + 21.0 MB | 移动端 Weight-only FP16（FP32 I/O）ONNX 推理模型 |
 
+### 桌面模型与三麻安装
+
+将权重放到 `models/`。四麻策略按 M00（`zc211_M00_3seed_king.pth`）、S3（`zc211_bplus1_S3_single.pth`）、`mortal.pth` 的顺序推荐，其后按文件名选择。已有可用的四麻配置优先。`akasha_v3_belief_net.pth` 用于旁路读牌雷达。三麻策略文件名应包含 `3p` 或 `sanma`，例如 `mortal_3p.pth`。
+
+三麻还需要与操作系统、CPU 架构及 Python 小版本（3.10–3.12）匹配的原生扩展，放入 `libriichi3p/`。例如 Windows x64、Python 3.11 对应 `libriichi3p-3.11-x86_64-pc-windows-msvc.pyd`。ARM64 的架构段为 `aarch64`，macOS 和 Linux 的平台段分别为 `apple-darwin.so` 和 `unknown-linux-gnu.so`。请根据启动诊断中的文件名安装对应构建。
+
 ### 3. 启动软件
 ```bash
 python main.py
 # 若需回退经典 Tkinter 界面：
 # python main.py --legacy-tk
 ```
-- **局域网手机副屏**：在「设置 → 界面/网络」中开启「允许局域网手机副屏」并重启后，用手机浏览器访问 `http://<本机局域网IP>:18820`，输入主控台显示的 6 位一次性 PIN 码即可安全连接。
+- **局域网手机副屏**：在「设置 → 界面/网络」中开启「允许局域网手机副屏」并重启后，用手机浏览器访问 `http://<本机局域网IP>:18820`，输入桌面界面显示的 6 位一次性 PIN 码（有效期 5 分钟）即可安全连接。
 
 ---
 
@@ -81,7 +87,7 @@ MahjongCopilot/
 │   ├── android/          # Android 离线大包工程（Rust JNI libmjc_encoder.so + protobuf-javalite + ORT Mobile）
 │   └── ios/              # iOS 无签名自签工程（Rust C-ABI 静态库 + Swift WKWebView + XcodeGen）
 ├── tools/                # 移动端 Weight-only FP16 ONNX 导出与 CPU ORT 对拍脚本
-├── tests/                # 自动化回归套件（27 项 Python 契约单测 + 跨平台 Linux CI conftest）
+├── tests/                # 自动化回归套件（Python 契约与安全回归测试 + 跨平台 Linux CI conftest）
 └── .github/workflows/    # Ubuntu CI 校验、Android APK 与 iOS 无签名 IPA 自动构建流
 ```
 
