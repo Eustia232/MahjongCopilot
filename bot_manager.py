@@ -18,8 +18,8 @@ from common.mj_helper import MjaiType, GameInfo, MJAI_TILE_2_UNICODE, ActionUnic
 from common.log_helper import LOGGER
 from common.settings import Settings
 from common.lan_str import LanStr
+from common.scheduler import SchedulerService
 from common import utils
-from common.utils import FPSCounter
 from bot import Bot, get_bot
 from bot.local.belief_engine import BeliefNetSidecar
 
@@ -46,10 +46,11 @@ class BotManager:
         self.bot:Bot = None
         # AKASHA v3 4P 独立旁路读牌雷达（缺失权重时静默降级，不阻塞启动）
         self.belief_sidecar = BeliefNetSidecar()
+        self.pending_browser_shutdown:bool = False    # scheduler requested shutdown after current game
+        self.scheduler:SchedulerService = SchedulerService(self, setting)
 
         self._thread:threading.Thread = None
         self._stop_event = threading.Event()
-        self.fps_counter = FPSCounter()
 
         self.lobby_flow_id:str = None                   # websocket flow Id for lobby
         self.game_flow_id = None                        # websocket flow that corresponds to the game/match
@@ -69,10 +70,15 @@ class BotManager:
             daemon=True
         )
         self._thread.start()
+        self.scheduler.start()
         
     
     def stop(self, join_thread:bool):
         """ Stop bot manager thread"""
+        try:
+            self.scheduler.stop(join_thread)
+        except Exception as e:  # pylint: disable=broad-except
+            LOGGER.warning("Scheduler stop failed: %s", e)
         self._stop_event.set()
         if join_thread:
             self._thread.join()
@@ -144,8 +150,30 @@ class BotManager:
         """ Start the browser thread, open browser window """
         ms_url = self.st.ms_url
         proxy = self.mitm_server.proxy_str
-        self.browser.start(ms_url, proxy, self.st.browser_width, self.st.browser_height, self.st.enable_chrome_ext)
+        self.browser.start(
+            ms_url, proxy, self.st.browser_width, self.st.browser_height, self.st.enable_chrome_ext,
+            headless=bool(getattr(self.st, "headless_mode", False)),
+        )
     
+    def request_browser_shutdown(self):
+        """Request browser shutdown; if in game, wait until the current game ends."""
+        self.pending_browser_shutdown = True
+        if not self.is_in_game():
+            LOGGER.info("No active game. Shutting down browser now.")
+            self.pending_browser_shutdown = False
+            if self.browser.is_running():
+                self.browser.stop(True)
+
+    def cancel_browser_shutdown(self):
+        """Cancel a previously requested deferred browser shutdown."""
+        self.pending_browser_shutdown = False
+
+    def force_shutdown_browser(self):
+        """Shut the browser down immediately and clear any deferred flag."""
+        self.pending_browser_shutdown = False
+        if self.browser.is_running():
+            self.browser.stop(True)
+
     def is_browser_zoom_off(self):
         """ check browser zoom level, return true if zoomlevel is not 1"""
         if self.browser and self.browser.is_page_normal():
@@ -278,7 +306,6 @@ class BotManager:
 
             while self._stop_event.is_set() is False:   # thread main loop
                 # keep processing majsoul game messages forwarded from mitm server
-                self.fps_counter.frame()
                 self._loop_pre_msg()
                 try:                    
                     msg = self.mitm_server.get_message()
@@ -477,6 +504,19 @@ class BotManager:
             self.browser.overlay_clear_guidance()
         self.game_exception = None
         self.automation.on_end_game()
+        try:
+            self.scheduler.note_game_finished()
+        except Exception as e:  # pylint: disable=broad-except
+            LOGGER.debug("Scheduler note_game_finished failed: %s", e)
+        if self.pending_browser_shutdown:
+            LOGGER.info("Shutting down browser after game end.")
+            self.pending_browser_shutdown = False
+            try:
+                self.disable_automation()
+            except Exception as e:  # pylint: disable=broad-except
+                LOGGER.debug("disable_automation after game end failed: %s", e)
+            if self.browser.is_running():
+                self.browser.stop(True)
             
     
     def _update_overlay_conditions_met(self) -> bool:

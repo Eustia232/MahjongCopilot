@@ -28,6 +28,8 @@ from common import utils
 from common.lan_str import LAN_OPTIONS
 from common.log_helper import LOGGER
 from common.mj_helper import GameInfo, MJAI_AKA_DORAS, MJAI_TILES_34, MjaiType
+from common.scheduler import PlanValidationError as _SchedulePlanError
+from common.scheduler import normalize_plans as _normalize_schedule_plans
 from common.settings import (
     DEFAULT_UI_COLOR_MODE,
     DEFAULT_UI_THEME,
@@ -328,6 +330,17 @@ def _display_belief(belief):
     return display
 
 
+def _build_schedule_snapshot(bm) -> dict:
+    """Return the scheduler status for the UI/diagnose payloads; never raise."""
+    try:
+        sched = getattr(bm, "scheduler", None)
+        if sched is not None:
+            return sched.get_status()
+    except Exception as exc:  # pylint: disable=broad-except
+        LOGGER.warning("build schedule snapshot failed: %s", exc)
+    return {"enabled": False, "phase": "off", "summary": "定时：未启用", "next_text": ""}
+
+
 def build_state_snapshot(st, bm, *, is_local_request=True, lan_pin=None):
     with st._state_lock:
         return _snapshot(st, bm, is_local_request=is_local_request, lan_pin=lan_pin)
@@ -384,6 +397,7 @@ def _snapshot(
             "syncing": bool(bm.is_game_syncing()),
             "calculating": bool(bm.is_bot_calculating()),
             "browser_running": bool(bm.browser.is_running()),
+            "browser_headless": bool(getattr(bm.browser, "headless", False) and bm.browser.is_running()),
             "mitm_running": bool(bm.mitm_server.is_running()),
             "client_type": client_name,
             "error": err_str,
@@ -392,6 +406,8 @@ def _snapshot(
             "auto_launch_browser": bool(st.auto_launch_browser),
             "browser_width": int(st.browser_width),
             "browser_height": int(st.browser_height),
+            "headless_mode": bool(getattr(st, "headless_mode", False)),
+            "watch_window": bool(getattr(st, "watch_window", True)),
             "ms_url": str(st.ms_url),
             "enable_chrome_ext": bool(st.enable_chrome_ext),
             "mitm_port": int(st.mitm_port),
@@ -415,6 +431,12 @@ def _snapshot(
             "auto_random_move": bool(st.auto_random_move),
             "auto_dahai_drag": bool(st.auto_dahai_drag),
             "ai_randomize_choice": int(st.ai_randomize_choice),
+            # fork custom randomization (v2 "make AI dumber") parameters
+            "non_random_threshold": float(getattr(st, "non_random_threshold", 0.9)),
+            "reverse_allocation_probability_threshold": float(getattr(st, "reverse_allocation_probability_threshold", 0.5)),
+            "reverse_allocation_probability_degree": float(getattr(st, "reverse_allocation_probability_degree", 0.1)),
+            "completely_random_probability": float(getattr(st, "completely_random_probability", 0.05)),
+            "probability_truncation_threshold": float(getattr(st, "probability_truncation_threshold", 0.025)),
             "auto_reply_emoji_rate": float(st.auto_reply_emoji_rate),
             "delay_random_lower": float(st.delay_random_lower),
             "delay_random_upper": float(st.delay_random_upper),
@@ -429,6 +451,13 @@ def _snapshot(
             "ui_color_mode": str(getattr(st, "ui_color_mode", DEFAULT_UI_COLOR_MODE)),
             "ui_show_tooltips": bool(getattr(st, "ui_show_tooltips", False)),
             "enable_lan_companion": lan_enabled,
+            # scheduled auto-play settings: master switch + list of daily plans
+            "schedule_enabled": bool(getattr(st, "schedule_enabled", False)),
+            "schedule_plans": [
+                {**p, "days": list(p.get("days", []))}
+                for p in getattr(st, "schedule_plans", [])
+                if isinstance(p, dict)
+            ],
         },
         "meta": {
             "model_types": list(MODEL_TYPE_STRINGS),
@@ -455,6 +484,7 @@ def _snapshot(
         "game": game_payload,
         "reaction": reaction_payload,
         "belief": belief_payload,
+        "schedule": _build_schedule_snapshot(bm),
     }
 
     if is_local_request:
@@ -475,11 +505,15 @@ def _snapshot(
 
 BOOL_FIELDS = set("""auto_launch_browser enable_chrome_ext enable_proxinject ui_show_tooltips
 enable_belief_radar enable_belief_overlay overlay_follow_theme enable_lan_companion auto_idle_move
-auto_random_move auto_dahai_drag clear_mjapi_secret clear_akagi_ot_apikey""".split())
+auto_random_move auto_dahai_drag clear_mjapi_secret clear_akagi_ot_apikey schedule_enabled
+headless_mode watch_window""".split())
 INT_RANGES = {"browser_width": (320, 7680), "browser_height": (240, 4320), "mitm_port": (1000, 65535),
               "ai_randomize_choice": (0, 5), "auto_join_level": (0, 4)}
 FLOAT_RANGES = {"auto_reply_emoji_rate": (0, 1), "delay_random_lower": (0, math.inf),
-                "delay_random_upper": (0, math.inf)}
+                "delay_random_upper": (0, math.inf),
+                "non_random_threshold": (0, 1), "reverse_allocation_probability_threshold": (0, 1),
+                "reverse_allocation_probability_degree": (0, 1), "completely_random_probability": (0, 1),
+                "probability_truncation_threshold": (0, 1)}
 ENUM_FIELDS = {"ui_theme": UI_THEME_WHITELIST, "ui_color_mode": UI_COLOR_MODE_WHITELIST,
                "model_type": MODEL_TYPE_STRINGS, "language": LAN_OPTIONS, "auto_join_mode": GAME_MODES}
 BOT_FIELDS = set("""model_type model_file model_file_3p akagi_ot_url akagi_ot_apikey mjapi_url
@@ -539,6 +573,13 @@ def pending_settings(st, req):
                         raise ValueError
                 except ValueError:
                     raise InvalidSetting(f"invalid {key}") from None
+        elif key == "schedule_plans":
+            if not isinstance(value, list):
+                raise InvalidSetting("计划列表格式无效")
+            try:
+                value = _normalize_schedule_plans(value)
+            except _SchedulePlanError as e:
+                raise InvalidSetting(str(e)) from None
         else:
             raise InvalidSetting("unknown settings field")
         pending[key] = value
@@ -568,7 +609,7 @@ def _find_platform_browser_candidates(platform_name: Optional[str] = None) -> Li
 
 def _launch_desktop_app_window(url: str) -> Optional[subprocess.Popen]:
     """跨平台优先用 Edge/Chrome/Chromium --app 模式打开独立窗口，无可用时回退系统默认浏览器。"""
-    profile_dir = str(Path(tempfile.gettempdir()) / "mjcopilot_next_ui_profile")
+    profile_dir = str(Path(tempfile.gettempdir()) / "mjcopilot_ui_profile")
     for exe in _find_platform_browser_candidates():
         if exe and os.path.exists(exe):
             try:
@@ -616,6 +657,7 @@ class ModernWebGUI:
         self._state_lock = setting._state_lock
         self._server: Optional[ThreadingHTTPServer] = None
         self._app_proc: Optional[subprocess.Popen] = None
+        self._watch_window = None
         self._lan_pin = None
         self._pin_issued = 0.0
         self._pin_failures = 0
@@ -765,6 +807,31 @@ class ModernWebGUI:
                     self._send_json(snapshot)
                     return
 
+                if parsed_path in ("/api/diagnose", "/api/diagnose/screenshot"):
+                    if not self._check_api_auth():
+                        return
+                    sched = getattr(bm, "scheduler", None)
+                    if parsed_path == "/api/diagnose":
+                        if sched is None:
+                            self._send_json({"ok": False, "error": "scheduler unavailable"},
+                                            HTTPStatus.SERVICE_UNAVAILABLE)
+                            return
+                        try:
+                            snap = sched.capture_diagnostics(reason="on_demand")
+                        except Exception as exc:  # pylint: disable=broad-except
+                            LOGGER.error("Diagnose endpoint failed: %s", exc, exc_info=True)
+                            self._send_json({"ok": False, "error": "diagnose failed"},
+                                            HTTPStatus.INTERNAL_SERVER_ERROR)
+                            return
+                        self._send_json(snap)
+                        return
+                    png_path = sched.latest_screenshot_path() if sched is not None else None
+                    if png_path and png_path.is_file():
+                        self._send_bytes(png_path.read_bytes(), "image/png", "no-store")
+                    else:
+                        self.send_error(HTTPStatus.NOT_FOUND)
+                    return
+
                 self.send_error(HTTPStatus.NOT_FOUND)
 
             def do_POST(self):  # pylint: disable=invalid-name
@@ -902,6 +969,12 @@ class ModernWebGUI:
             for key, value in old.items():
                 setattr(self.st, key, value)
             raise
+        try:
+            sched = getattr(getattr(self, "bm", None), "scheduler", None)
+            if sched is not None:
+                sched.notify()
+        except Exception:  # pylint: disable=broad-except
+            pass
         if "enable_lan_companion" in pending:
             self._reset_pairing()
 
@@ -922,24 +995,54 @@ class ModernWebGUI:
         self.bm.start()
         url = self.start_server_only()
         LOGGER.info("Modern Web UI listening at %s (bind=%s)", url, self.bind_host)
-        print(f"\n[MahjongCopilot Next] Web UI 已启动: {url}")
-        print("[MahjongCopilot Next] 请在窗口点击「退出」按钮或按 Ctrl+C 结束程序。\n", flush=True)
+        print(f"\n[MahjongCopilot] Web UI 已启动: {url}")
+        print("[MahjongCopilot] 请在窗口点击「退出」按钮或按 Ctrl+C 结束程序。\n", flush=True)
         self._app_proc = _launch_desktop_app_window(url)
 
+        from gui.watch_window import WatchWindow
+
+        def _on_watch_closed():
+            try:
+                self.st.watch_window = False
+                self.st.save_json()
+            except Exception as exc:  # pylint: disable=broad-except
+                LOGGER.debug("persist watch_window close failed: %s", exc)
+
+        watch = WatchWindow(self.bm.browser, self.st, on_user_close=_on_watch_closed)
+        self._watch_window = watch
+        last_overlay_tick = 0.0
         try:
             # 绝不因 Edge/Chrome 启动器子进程把窗口委派给主进程而误退出；
             # 仅响应 UI「退出」按钮 (/api/action shutdown) 或终端 Ctrl+C。
-            # 同时驱动 BotManager 刷新局内 Overlay 叠层（原由旧 Tkinter 定时器驱动）。
+            # 同时驱动 BotManager 刷新局内 Overlay 叠层（原由旧 Tkinter 定时器驱动），
+            # 以及无头运行时只读旁观小窗的截图绘制。
             while not self._stop_event.is_set():
+                now = time.monotonic()
+                if now - last_overlay_tick >= 0.2:
+                    last_overlay_tick = now
+                    try:
+                        if hasattr(self.bm, "update_overlay"):
+                            self.bm.update_overlay()
+                    except Exception as e:
+                        LOGGER.debug("update_overlay tick error: %s", e)
                 try:
-                    if hasattr(self.bm, "update_overlay"):
-                        self.bm.update_overlay()
-                except Exception as e:
-                    LOGGER.debug("update_overlay tick error: %s", e)
-                self._stop_event.wait(0.2)
+                    active = bool(
+                        getattr(self.bm.browser, "headless", False)
+                        and self.bm.browser.is_running()
+                        and getattr(self.st, "watch_window", True)
+                    )
+                    watch.set_active(active)
+                    watch.pump()
+                except Exception as e:  # pylint: disable=broad-except
+                    LOGGER.debug("watch_window tick error: %s", e)
+                self._stop_event.wait(0.05)
         except KeyboardInterrupt:
             pass
         finally:
+            try:
+                watch.stop()
+            except Exception as e:  # pylint: disable=broad-except
+                LOGGER.debug("watch_window stop error: %s", e)
             self.shutdown()
 
     def shutdown(self):

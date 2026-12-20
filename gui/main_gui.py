@@ -367,19 +367,15 @@ class MainGUI(tk.Tk):
 
         # Status bar
         # main thread
-        fps_disp = min([999, self.bot_manager.fps_counter.fps])
-        fps_str = f"({fps_disp:3.0f})"
         if self.bot_manager.is_running():       # main thread
-            self.status_bar.update_column(0, self.st.lan().MAIN_THREAD + fps_str, self.icon_green)
+            self.status_bar.update_column(0, self.st.lan().MAIN_THREAD, self.icon_green)
         else:
-            self.status_bar.update_column(0, self.st.lan().MAIN_THREAD + fps_str, self.icon_red)        
+            self.status_bar.update_column(0, self.st.lan().MAIN_THREAD, self.icon_red)
 
         # client/browser
         client_type = self.bot_manager.get_game_client_type()
         if client_type == GameClientType.PLAYWRIGHT:
-            fps_disp = min(999, self.bot_manager.browser.fps_counter.fps)
-            fps_str = f"({fps_disp:3.0f})"
-            status_str = self.st.lan().BROWSER+fps_str
+            status_str = self.st.lan().BROWSER
             if self.bot_manager.browser.is_running():
                 icon = self.icon_green
             else:

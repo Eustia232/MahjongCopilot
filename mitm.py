@@ -222,6 +222,9 @@ class MitmController:
             with_termlog=False,
             with_dumper=False,
         )
+        # 大响应（雀魂 WebGL 的 wasm.gz / data.gz 等几十 MB 资源）直接流式透传，
+        # 避免 mitmproxy 默认整包缓冲导致首次加载比直连慢数倍。
+        self.dump_master.options.update(stream_large_bodies="1m")
         try:
             LOGGER.info("Starting mitm server%s, proxy=%s", up_log_str, self.proxy_str)
             self.dump_master.addons.add(self.ws_data_addon)

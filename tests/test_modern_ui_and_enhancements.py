@@ -158,7 +158,8 @@ def test_web_ui_http_endpoints(tmp_path):
         with urllib.request.urlopen(url, timeout=5) as r:
             html = r.read().decode("utf-8")
             assert r.status == 200
-            assert "MahjongCopilot · Next" in html
+            assert "<title>MahjongCopilot</title>" in html
+            assert "MahjongCopilot · Next" not in html
             assert "renderTileSVG" in html
             assert "escHtml" in html
             assert "tile-ivory" in html

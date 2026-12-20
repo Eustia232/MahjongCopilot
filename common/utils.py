@@ -8,7 +8,6 @@ import sys
 import ctypes
 import time
 import subprocess
-import threading
 import random
 import string
 from cryptography import x509
@@ -283,37 +282,3 @@ def prevent_sleep():
             ES_SYSTEM_REQUIRED | 
             ES_DISPLAY_REQUIRED
         )
-        
-        
-class FPSCounter:
-    """Class for counting frames and calculating fps."""
-    
-    def __init__(self):
-        self.lock = threading.Lock()
-        self.timestamps = []  # List to hold timestamps of frame calls
-        self.last_calc_time = time.time()  # Last time fps was calculated
-        self.last_fps = 0  # Last calculated fps value
-        
-    def frame(self):
-        """Indicates that a frame has been rendered or processed. Adds the current time to timestamps."""
-        with self.lock:
-            self.timestamps.append(time.time())
-
-    def reset(self):
-        """Resets the counter by clearing all recorded timestamps."""
-        with self.lock:
-            self.timestamps.clear()
-        
-    @property
-    def fps(self):
-        """Returns the current frames per second, calculated as the number of frames in the past second."""
-        if time.time() - self.last_calc_time < 0.5:
-            return self.last_fps
-        with self.lock:
-            # Filter out timestamps that are older than 1 second from the current time
-            cur_time = time.time()
-            self.timestamps = [t for t in self.timestamps if cur_time - t < 1]
-            self.last_fps = len(self.timestamps)
-            self.last_calc_time = cur_time
-            return self.last_fps
-            

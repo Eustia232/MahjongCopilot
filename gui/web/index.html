@@ -7,7 +7,7 @@
 <meta name="apple-mobile-web-app-capable" content="yes" />
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
 <link rel="manifest" href="manifest.json" />
-<title>MahjongCopilot · Next</title>
+<title>MahjongCopilot</title>
 <style>
   /* =========================================================================
    * 集中式 Design Tokens 注册表：3 皮肤 (linear / wa / native) × 深/浅模式
@@ -525,6 +525,145 @@
   .form-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
   .field label { display: block; font-size: 11px; color: var(--muted); margin-bottom: 4px; font-weight: 600; }
 
+  /* ── 定时托管：多计划编辑器 ─────────────────────────────────────────── */
+  .sched-master {
+    display: flex; align-items: center; justify-content: space-between; gap: 14px;
+    padding: 11px 14px; border-radius: 12px;
+    background: linear-gradient(135deg, var(--accent-soft), var(--surface-2) 58%);
+    border: 1px solid var(--accent-border);
+  }
+  .sched-master-title { font-size: 13px; font-weight: 700; color: var(--text); }
+  .sched-master-sub { font-size: 11px; color: var(--muted); margin-top: 2px; line-height: 1.5; }
+  #sched-plans { display: flex; flex-direction: column; gap: 10px; }
+  .plan-card {
+    position: relative; display: flex; flex-direction: column; gap: 10px;
+    padding: 12px 14px; border-radius: 14px;
+    background: var(--surface-2); border: 1px solid var(--border);
+    transition: border-color .15s ease, opacity .15s ease, box-shadow .15s ease;
+  }
+  .plan-card:hover { border-color: var(--border-strong); box-shadow: 0 8px 24px rgba(0, 0, 0, .12); }
+  .plan-card.is-off { opacity: .58; }
+  .plan-head { display: flex; align-items: center; gap: 10px; }
+  .plan-num {
+    display: inline-flex; align-items: center; justify-content: center;
+    min-width: 30px; height: 28px; padding: 0 6px; border-radius: 9px;
+    background: var(--accent-soft); color: var(--accent); border: 1px solid var(--accent-border);
+    font-family: var(--font-mono); font-size: 12px; font-weight: 700; letter-spacing: .4px;
+  }
+  .plan-heading { flex: 1; min-width: 0; }
+  .plan-title { font-size: 10px; color: var(--muted); font-weight: 700; letter-spacing: .5px; }
+  .plan-sub {
+    font-size: 12.5px; font-weight: 650; color: var(--text); margin-top: 1px;
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+  .plan-actions { display: flex; align-items: center; gap: 7px; flex: none; }
+  .plan-enable {
+    display: inline-flex; align-items: center; gap: 5px; font-size: 11px;
+    color: var(--muted); cursor: pointer; user-select: none;
+  }
+  .plan-enable .switch { transform: scale(.82); transform-origin: right center; margin: 0 -2px; }
+  .plan-del {
+    width: 28px; height: 28px; padding: 0; display: inline-flex; align-items: center; justify-content: center;
+    border-radius: 8px; border: 1px solid transparent; background: transparent;
+    color: var(--muted); cursor: pointer; transition: all .14s ease;
+  }
+  .plan-del:hover { color: var(--danger); background: var(--danger-soft); border-color: rgba(244, 63, 94, .28); }
+  .plan-del svg { width: 14px; height: 14px; }
+  .plan-grid { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 10px; align-items: end; }
+  .plan-grid .field { margin: 0; }
+
+  /* 自绘时间选择器：两位等宽大数字 + 冒号，替换浏览器默认白色 time 控件 */
+  .time-picker {
+    display: inline-flex; align-items: center; gap: 1px; width: max-content;
+    padding: 6px 10px 6px 9px; border-radius: 11px;
+    background: var(--input-bg); border: 1px solid var(--border);
+    transition: border-color .15s ease, box-shadow .15s ease;
+  }
+  .time-picker:hover { border-color: var(--border-strong); }
+  .time-picker:focus-within { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+  .time-picker .tp-icon { width: 15px; height: 15px; color: var(--muted); margin-right: 7px; flex: none; opacity: .9; }
+  .time-picker select {
+    width: auto; padding: 0; border: 0; background: transparent; box-shadow: none;
+    color: var(--text); font-family: var(--font-mono); font-size: 20px; font-weight: 700;
+    line-height: 1.25; letter-spacing: .5px; text-align: center; cursor: pointer;
+    appearance: none; -webkit-appearance: none; outline: none;
+  }
+  .time-picker select:hover, .time-picker select:focus { color: var(--accent); }
+  .time-picker select option { background: var(--modal-bg); color: var(--text); font-family: var(--font-mono); font-size: 14px; }
+  .time-picker .tp-colon {
+    font-family: var(--font-mono); font-size: 19px; font-weight: 700; color: var(--muted);
+    line-height: 1; padding: 0 1px; transform: translateY(-1px);
+  }
+  .time-picker-sm { padding: 4px 8px; border-radius: 9px; }
+  .time-picker-sm .tp-icon { width: 13px; height: 13px; margin-right: 5px; }
+  .time-picker-sm select { font-size: 16px; }
+  .time-picker-sm .tp-colon { font-size: 16px; }
+
+  .plan-param-row { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; padding-top: 2px; }
+  .param-text { font-size: 12px; color: var(--muted); font-weight: 600; }
+  .param-note { font-size: 11px; color: var(--accent); font-weight: 600; }
+  .num-box {
+    display: inline-flex; align-items: center; gap: 4px;
+    padding: 4px 9px 4px 4px; border-radius: 10px;
+    background: var(--input-bg); border: 1px solid var(--border);
+    transition: border-color .15s ease, box-shadow .15s ease;
+  }
+  .num-box:focus-within { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+  .num-box input {
+    width: 46px !important; padding: 3px 2px !important; margin: 0;
+    border: 0 !important; background: transparent !important; box-shadow: none !important;
+    text-align: center; font-family: var(--font-mono); font-size: 16px; font-weight: 700; color: var(--text);
+    appearance: textfield; -moz-appearance: textfield; outline: none;
+  }
+  .num-box input::-webkit-outer-spin-button,
+  .num-box input::-webkit-inner-spin-button { -webkit-appearance: none; margin: 0; }
+  .num-unit { font-size: 11px; color: var(--muted); font-weight: 600; padding-right: 2px; }
+  .plan-days-row { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; padding-top: 2px; }
+  .plan-mini-label { font-size: 11px; color: var(--muted); font-weight: 600; margin-right: 2px; }
+  .day-chips { display: inline-flex; gap: 4px; flex-wrap: wrap; }
+  .day-chip {
+    min-width: 28px; height: 26px; padding: 0 6px; border-radius: 8px;
+    border: 1px solid var(--border); background: var(--surface-2); color: var(--muted);
+    font-size: 11px; font-weight: 600; cursor: pointer; transition: all .12s ease;
+  }
+  .day-chip:hover { color: var(--text); border-color: var(--border-strong); }
+  .day-chip.on { background: var(--accent-soft); color: var(--accent); border-color: var(--accent-border); }
+  .plan-finish-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding-top: 2px; }
+  .plan-finish-row label { font-size: 11px; color: var(--muted); font-weight: 600; }
+  .plan-finish-row select { width: auto; min-width: 172px; padding: 6px 10px; font-size: 11.5px; }
+  .sched-add {
+    display: flex; align-items: center; justify-content: center; gap: 6px; width: 100%;
+    padding: 10px 12px; border-radius: 12px; border: 1px dashed var(--border-strong);
+    background: transparent; color: var(--muted); font-size: 12px; font-weight: 650;
+    cursor: pointer; transition: all .14s ease;
+  }
+  .sched-add:hover { color: var(--accent); border-color: var(--accent-border); background: var(--accent-soft); }
+  .sched-add svg { width: 14px; height: 14px; }
+  .sched-empty {
+    padding: 22px 14px; border: 1px dashed var(--border); border-radius: 12px;
+    text-align: center; color: var(--muted); font-size: 12px; line-height: 1.8;
+  }
+  .sched-tip { font-size: 11px; color: var(--muted); line-height: 1.65; padding: 2px 2px 0; }
+  .sched-tip b { color: var(--text); font-weight: 650; }
+
+  /* 右侧状态卡内的计划清单 */
+  .sched-summary { font-size: 12px; line-height: 1.7; }
+  .sched-next { font-size: 11px; color: var(--muted); margin-top: 4px; line-height: 1.6; }
+  .sched-agenda { display: flex; flex-direction: column; gap: 4px; margin-top: 9px; }
+  .sched-item {
+    display: flex; align-items: center; gap: 7px; padding: 5px 8px;
+    border-radius: 8px; border: 1px solid transparent; font-size: 11px; color: var(--muted); line-height: 1.4;
+  }
+  .sched-item.active { background: var(--accent-soft); border-color: var(--accent-border); color: var(--text); }
+  .sched-item.off { opacity: .42; }
+  .sa-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--border-strong); flex: none; }
+  .sched-item.active .sa-dot { background: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+  .sa-time { font-family: var(--font-mono); font-size: 12px; font-weight: 700; color: var(--text); letter-spacing: .2px; flex: none; }
+  .sched-item.next .sa-time { color: var(--accent); }
+  .sa-rule { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); }
+  .sched-item.active .sa-rule { color: var(--text); }
+  .sa-days { font-size: 10px; color: var(--muted); flex: none; }
+
   .pin-box {
     display: flex; align-items: center; justify-content: space-between;
     padding: 8px 10px; border-radius: 9px;
@@ -584,6 +723,7 @@
     transition: all 0.18s ease;
   }
   .toast.show { opacity: 1; transform: translateY(0); }
+  .toast.err { background: var(--danger); color: #fff; }
 
   /* 移动端 <768px 底部导航与安全区 */
   @media (max-width: 900px) { .grid { grid-template-columns: 1fr; } }
@@ -617,7 +757,7 @@
     <!-- 极简顶栏 -->
     <header class="topbar">
       <div class="top-left">
-        <span class="brand-title">MahjongCopilot · Next</span>
+        <span class="brand-title">MahjongCopilot</span>
         <span id="pill-mitm" class="pill mono"><span class="dot"></span>MITM</span>
         <span id="pill-bot" class="pill mono"><span class="dot"></span>AI</span>
         <span id="pill-dev" class="pill mono" style="display:none;"></span>
@@ -739,6 +879,16 @@
             <span id="lan-pin-val" class="pin-code mono">------</span>
           </div>
         </section>
+
+        <section class="card">
+          <div class="card-head">
+            <span class="card-title">SCHEDULE · 定时托管</span>
+            <span id="pill-schedule" class="pill mono">OFF</span>
+          </div>
+          <div id="sched-summary" class="sched-summary">定时：未启用</div>
+          <div id="sched-next" class="sched-next mono"></div>
+          <div id="sched-agenda" class="sched-agenda"></div>
+        </section>
       </div>
     </main>
   </div>
@@ -755,6 +905,7 @@
       <button class="tab-btn active" onclick="switchTab('tab-general', this)">常规与外观</button>
       <button class="tab-btn" onclick="switchTab('tab-model', this)">AI 模型</button>
       <button class="tab-btn" onclick="switchTab('tab-auto', this)">自动与拟人</button>
+      <button class="tab-btn" onclick="switchTab('tab-schedule', this)">定时托管</button>
       <button class="tab-btn" onclick="switchTab('tab-join', this)">自动续局</button>
     </div>
     <div class="modal-body">
@@ -796,6 +947,20 @@
         <div class="ctrl-row">
           <span class="ctrl-name">启动时自动打开雀魂浏览器</span>
           <label class="switch"><input id="s-auto-launch" type="checkbox"><span class="slider"></span></label>
+        </div>
+        <div class="ctrl-row">
+          <div>
+            <div class="ctrl-name">无头运行（不显示雀魂浏览器窗口）</div>
+            <div style="font-size:10px;color:var(--muted);margin-top:2px;line-height:1.5;">后台截图渲染运行；下次点击「雀魂」启动时生效</div>
+          </div>
+          <label class="switch"><input id="s-headless" type="checkbox" onchange="syncWatchRow()"><span class="slider"></span></label>
+        </div>
+        <div class="ctrl-row" id="row-watch">
+          <div>
+            <div class="ctrl-name">无头时显示只读旁观小窗</div>
+            <div style="font-size:10px;color:var(--muted);margin-top:2px;line-height:1.5;">独立置顶小窗实时显示画面；不转发鼠标、键盘，不会触碰游戏</div>
+          </div>
+          <label class="switch"><input id="s-watch" type="checkbox"><span class="slider"></span></label>
         </div>
         <div class="form-grid">
           <div class="field">
@@ -885,11 +1050,21 @@
             </select>
           </div>
         </div>
-        <div class="form-grid">
-          <div class="field"><label>最小延迟 (s)</label><input id="s-dmin" type="number" step="0.2" min="0" /></div>
-          <div class="field"><label>最大延迟 (s)</label><input id="s-dmax" type="number" step="0.2" min="0" /></div>
+          <div class="form-grid">
+            <div class="field"><label>最小延迟 (s)</label><input id="s-dmin" type="number" step="0.2" min="0" /></div>
+            <div class="field"><label>最大延迟 (s)</label><input id="s-dmax" type="number" step="0.2" min="0" /></div>
+          </div>
+          <div class="card-title" style="margin-top:10px;font-size:11px;color:var(--muted);">自定义随机变笨 v2（每天出牌经此随机化；不随机阈值以上保持首选）</div>
+          <div class="form-grid">
+            <div class="field"><label>不随机阈值 a (0-1)</label><input id="s-non-rand" type="number" step="0.05" min="0" max="1" /></div>
+            <div class="field"><label>反配阈值 b (0-1)</label><input id="s-rev-th" type="number" step="0.05" min="0" max="1" /></div>
+          </div>
+          <div class="form-grid">
+            <div class="field"><label>反配程度 c (0-1)</label><input id="s-rev-deg" type="number" step="0.05" min="0" max="1" /></div>
+            <div class="field"><label>完全随机概率 d (0-1)</label><input id="s-crand" type="number" step="0.01" min="0" max="1" /></div>
+          </div>
+          <div class="field"><label>概率截断阈值 e (0-1)</label><input id="s-ptrunc" type="number" step="0.005" min="0" max="1" /></div>
         </div>
-      </div>
 
       <div id="tab-join" class="tab-pane">
         <div class="form-grid">
@@ -912,6 +1087,25 @@
               <option value="3S">3S</option>
             </select>
           </div>
+        </div>
+      </div>
+
+      <div id="tab-schedule" class="tab-pane">
+        <div class="sched-master">
+          <div>
+            <div class="sched-master-title">启用定时托管</div>
+            <div class="sched-master-sub">按下面的计划自动开始与结束；每场独立计时，互不影响。</div>
+          </div>
+          <label class="switch"><input id="s-sched-enabled" type="checkbox"><span class="slider"></span></label>
+        </div>
+        <div id="sched-plans"></div>
+        <button type="button" class="sched-add" onclick="addSchedPlan()">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
+          添加计划
+        </button>
+        <div class="sched-tip">
+          <b>玩法：</b>每场从开始时间独立计时，到条件后关闭浏览器并停用自动打牌，下一场到点会自动再启动。
+          到点时若还在对局，可自选「打完本局再停」或「立即停止」；若下一场先到点，新计划会直接接管。
         </div>
       </div>
     </div>
@@ -937,7 +1131,7 @@
 <script src="bridge.js"></script>
 <script>
 /**
- * MahjongCopilot · Next 极简专业前端控制器
+ * MahjongCopilot 极简专业前端控制器
  * - 集中式牌面映射与风险分级阈值（零魔数）
  * - 基于状态指纹的局部 DOM Diff（杜绝 250ms 轮询闪屏）
  */
@@ -1062,13 +1256,20 @@ const lastFingerprints = {
   reaction: '',
   hand: '',
   belief: '',
+  schedule: '',
 };
 
-function showToast(msg) {
+let toastTimer = null;
+function showToast(msg, isError = false) {
   const t = document.getElementById('toast');
   t.textContent = msg;
+  t.classList.toggle('err', !!isError);
   t.classList.add('show');
-  setTimeout(() => t.classList.remove('show'), 2200);
+  if (toastTimer) clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => {
+    t.classList.remove('show');
+    toastTimer = null;
+  }, isError ? 3600 : 2200);
 }
 
 function setPill(id, text, cls) {
@@ -1146,6 +1347,345 @@ function markCredentialForRemoval(id) {
   input.placeholder = '保存后清除';
 }
 
+// ── 定时托管：多计划编辑器 ────────────────────────────────────────────────
+const SCHED_WEEKDAYS = [
+  { v: 0, label: '一', title: '周一' },
+  { v: 1, label: '二', title: '周二' },
+  { v: 2, label: '三', title: '周三' },
+  { v: 3, label: '四', title: '周四' },
+  { v: 4, label: '五', title: '周五' },
+  { v: 5, label: '六', title: '周六' },
+  { v: 6, label: '日', title: '周日' },
+];
+const SCHED_ICON = {
+  clock: '<svg class="tp-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>',
+  trash: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="M19 6l-1 14H6L5 6"/><path d="M10 11v6M14 11v6"/></svg>',
+};
+let schedDraft = [];
+let schedIdCounter = 0;
+
+function schedNewId() {
+  schedIdCounter += 1;
+  return 'p' + Date.now().toString(36) + schedIdCounter.toString(36) +
+    Math.random().toString(36).slice(2, 5);
+}
+function schedPad2(n) { return String(n).padStart(2, '0'); }
+function schedTimeToMinutes(t) {
+  const [h, m] = String(t || '00:00').split(':').map(Number);
+  return (Number.isFinite(h) ? h : 0) * 60 + (Number.isFinite(m) ? m : 0);
+}
+function schedMinutesToTime(total) {
+  const v = ((Math.round(total) % 1440) + 1440) % 1440;
+  return `${schedPad2(Math.floor(v / 60))}:${schedPad2(v % 60)}`;
+}
+function schedTimeAdd(t, minutes) { return schedMinutesToTime(schedTimeToMinutes(t) + minutes); }
+function schedFormatDuration(total) {
+  const v = Math.max(0, Math.round(Number(total) || 0));
+  const h = Math.floor(v / 60), m = v % 60;
+  const parts = [];
+  if (h) parts.push(`${h} 小时`);
+  if (m) parts.push(`${m} 分钟`);
+  return parts.join(' ') || '0 分钟';
+}
+function schedDaysText(days) {
+  const ds = Array.from(new Set((days || []).map(Number))).sort((a, b) => a - b);
+  if (ds.length === 7) return '每天';
+  if (ds.join(',') === '0,1,2,3,4') return '工作日';
+  if (ds.join(',') === '5,6') return '周末';
+  return '周' + ds.map(d => SCHED_WEEKDAYS[d] ? SCHED_WEEKDAYS[d].label : '').join('、');
+}
+function schedRuleShort(p) {
+  if (p.mode === 'games') {
+    const n = Number(p.games);
+    return (Number.isInteger(n) && n > 0) ? `打满 ${n} 局后结束` : '局数待设置';
+  }
+  if (p.mode === 'duration') {
+    const total = Number(p.duration_minutes);
+    return total > 0 ? `玩满 ${schedFormatDuration(total)}后结束` : '时长待设置';
+  }
+  const cross = String(p.end_time || '') <= String(p.time || '');
+  return `打到${cross ? '次日 ' : ' '}${p.end_time || '--:--'} 结束`;
+}
+function schedPlanSummary(p) {
+  return `${schedDaysText(p.days)} ${p.time} · ${schedRuleShort(p)}${p.enabled ? '' : ' · 已暂停'}`;
+}
+function schedTimePickerHtml(kind, value, small = false) {
+  const [hh, mm] = String(value || '00:00').split(':');
+  let hOpts = '', mOpts = '';
+  for (let i = 0; i < 24; i += 1) {
+    const v = schedPad2(i);
+    hOpts += `<option value="${v}"${v === hh ? ' selected' : ''}>${v}</option>`;
+  }
+  for (let i = 0; i < 60; i += 1) {
+    const v = schedPad2(i);
+    mOpts += `<option value="${v}"${v === mm ? ' selected' : ''}>${v}</option>`;
+  }
+  return `<div class="time-picker${small ? ' time-picker-sm' : ''}" data-time="${kind}">
+    ${SCHED_ICON.clock}
+    <select data-field="${kind}-hour" aria-label="${kind === 'start' ? '开始时间：小时' : '结束时间：小时'}">${hOpts}</select>
+    <span class="tp-colon">:</span>
+    <select data-field="${kind}-minute" aria-label="${kind === 'start' ? '开始时间：分钟' : '结束时间：分钟'}">${mOpts}</select>
+  </div>`;
+}
+function schedFinishSelectHtml(p) {
+  return `<select data-field="finish" aria-label="到点若还在对局中">
+    <option value="1"${p.finish_game ? ' selected' : ''}>打完本局再停（推荐）</option>
+    <option value="0"${p.finish_game ? '' : ' selected'}>立即停止</option>
+  </select>`;
+}
+function renderPlanCard(p, idx) {
+  const total = Math.max(0, Math.round(Number(p.duration_minutes) || 0));
+  const durH = Math.floor(total / 60), durM = total % 60;
+  let detail = '';
+  if (p.mode === 'games') {
+    detail = `<div class="plan-param-row">
+      <span class="param-text">打满</span>
+      <span class="num-box"><input type="number" data-field="games" min="1" max="999" step="1" value="${escHtml(p.games)}" aria-label="打满局数" /><span class="num-unit">局</span></span>
+      <span class="param-text">后自动下线</span>
+    </div>`;
+  } else if (p.mode === 'duration') {
+    detail = `<div class="plan-param-row">
+      <span class="param-text">玩满</span>
+      <span class="num-box"><input type="number" data-field="dur-h" min="0" max="24" step="1" value="${durH}" aria-label="小时" /><span class="num-unit">小时</span></span>
+      <span class="num-box"><input type="number" data-field="dur-m" min="0" max="59" step="1" value="${durM}" aria-label="分钟" /><span class="num-unit">分钟</span></span>
+      <span class="param-text">后结束</span>
+    </div>
+    <div class="plan-finish-row"><label>到点若还在对局中</label>${schedFinishSelectHtml(p)}</div>`;
+  } else {
+    detail = `<div class="plan-param-row">
+      <span class="param-text">打到</span>
+      ${schedTimePickerHtml('end', p.end_time, true)}
+      <span class="param-note" data-role="until-note">${String(p.end_time) <= String(p.time) ? '次日' : ''}</span>
+      <span class="param-text">结束</span>
+    </div>
+    <div class="plan-finish-row"><label>到点若还在对局中</label>${schedFinishSelectHtml(p)}</div>`;
+  }
+  const days = SCHED_WEEKDAYS.map(d => {
+    const on = (p.days || []).includes(d.v);
+    return `<button type="button" class="day-chip${on ? ' on' : ''}" data-act="day" data-day="${d.v}" aria-pressed="${on}" title="${d.title}">${d.label}</button>`;
+  }).join('');
+  return `<div class="plan-card${p.enabled ? '' : ' is-off'}" data-plan-id="${escHtml(p.id)}">
+    <div class="plan-head">
+      <span class="plan-num">${schedPad2(idx + 1)}</span>
+      <div class="plan-heading">
+        <div class="plan-title">计划 ${idx + 1}</div>
+        <div class="plan-sub" data-role="plan-summary">${escHtml(schedPlanSummary(p))}</div>
+      </div>
+      <div class="plan-actions">
+        <label class="plan-enable" title="启用或暂停此计划"><span>启用</span><span class="switch"><input type="checkbox" data-field="enabled"${p.enabled ? ' checked' : ''} /><span class="slider"></span></span></label>
+        <button type="button" class="plan-del" data-act="remove" title="删除计划" aria-label="删除计划">${SCHED_ICON.trash}</button>
+      </div>
+    </div>
+    <div class="plan-grid">
+      <div class="field plan-start"><label>开始时间</label>${schedTimePickerHtml('start', p.time)}</div>
+      <div class="field plan-mode"><label>结束条件</label>
+        <select data-field="mode" aria-label="结束条件">
+          <option value="games"${p.mode === 'games' ? ' selected' : ''}>打满指定局数</option>
+          <option value="duration"${p.mode === 'duration' ? ' selected' : ''}>玩满指定时长</option>
+          <option value="until"${p.mode === 'until' ? ' selected' : ''}>到固定时刻</option>
+        </select>
+      </div>
+    </div>
+    ${detail}
+    <div class="plan-days-row">
+      <span class="plan-mini-label">重复</span>
+      <div class="day-chips">${days}</div>
+    </div>
+  </div>`;
+}
+function renderSchedPlans() {
+  bindSchedPlansUi();
+  const wrap = document.getElementById('sched-plans');
+  if (!wrap) return;
+  if (!schedDraft.length) {
+    wrap.innerHTML = '<div class="sched-empty">还没有计划<br>点击下方「添加计划」，例如：01:00 打三把就下，14:00 开始玩两小时。</div>';
+    return;
+  }
+  wrap.innerHTML = schedDraft.map((p, i) => renderPlanCard(p, i)).join('');
+}
+function findSchedPlan(id) { return schedDraft.find(p => p.id === id); }
+function schedCardFor(id) {
+  return Array.from(document.querySelectorAll('#sched-plans .plan-card')).find(c => c.dataset.planId === id) || null;
+}
+function updateSchedPlanHeader(id) {
+  const p = findSchedPlan(id);
+  const card = schedCardFor(id);
+  if (!p || !card) return;
+  const sub = card.querySelector('[data-role="plan-summary"]');
+  if (sub) sub.textContent = schedPlanSummary(p);
+}
+function syncSchedNumbers(card, p) {
+  const gEl = card.querySelector('[data-field="games"]');
+  if (gEl) {
+    const g = parseInt(gEl.value, 10);
+    p.games = Number.isFinite(g) ? g : 0;
+  }
+  const hEl = card.querySelector('[data-field="dur-h"]');
+  const mEl = card.querySelector('[data-field="dur-m"]');
+  if (hEl || mEl) {
+    const h = Math.max(0, parseInt(hEl ? hEl.value : '0', 10) || 0);
+    const m = Math.max(0, parseInt(mEl ? mEl.value : '0', 10) || 0);
+    p.duration_minutes = h * 60 + m;
+  }
+}
+function bindSchedPlansUi() {
+  const wrap = document.getElementById('sched-plans');
+  if (!wrap || wrap.dataset.bound === '1') return;
+  wrap.dataset.bound = '1';
+  wrap.addEventListener('click', ev => {
+    const btn = ev.target.closest('button[data-act]');
+    if (!btn) return;
+    const card = btn.closest('.plan-card');
+    const p = card && findSchedPlan(card.dataset.planId);
+    if (!p) return;
+    if (btn.dataset.act === 'remove') {
+      schedDraft = schedDraft.filter(x => x.id !== p.id);
+      renderSchedPlans();
+    } else if (btn.dataset.act === 'day') {
+      const day = Number(btn.dataset.day);
+      const has = p.days.includes(day);
+      if (has && p.days.length === 1) { showToast('至少保留一天', true); return; }
+      if (has) p.days = p.days.filter(d => d !== day);
+      else p.days = [...p.days, day].sort((a, b) => a - b);
+      btn.classList.toggle('on', !has);
+      btn.setAttribute('aria-pressed', String(!has));
+      updateSchedPlanHeader(p.id);
+    }
+  });
+  wrap.addEventListener('change', ev => {
+    const el = ev.target;
+    const card = el.closest('.plan-card');
+    const p = card && findSchedPlan(card.dataset.planId);
+    if (!p) return;
+    const field = el.dataset.field;
+    if (!field) return;
+    if (field === 'end-hour' || field === 'end-minute') {
+      const picker = el.closest('.time-picker');
+      p.end_time = `${picker.querySelector('[data-field="end-hour"]').value}:${picker.querySelector('[data-field="end-minute"]').value}`;
+      const note = card.querySelector('[data-role="until-note"]');
+      if (note) note.textContent = p.end_time <= p.time ? '次日' : '';
+      updateSchedPlanHeader(p.id);
+    } else if (field === 'start-hour' || field === 'start-minute') {
+      const picker = el.closest('.time-picker');
+      p.time = `${picker.querySelector('[data-field="start-hour"]').value}:${picker.querySelector('[data-field="start-minute"]').value}`;
+      if (p.mode === 'until' && p.end_time === p.time) {
+        p.end_time = schedTimeAdd(p.time, 120);
+        const ep = card.querySelector('.time-picker[data-time="end"]');
+        if (ep) ep.outerHTML = schedTimePickerHtml('end', p.end_time, true);
+        const note = card.querySelector('[data-role="until-note"]');
+        if (note) note.textContent = p.end_time <= p.time ? '次日' : '';
+      }
+      updateSchedPlanHeader(p.id);
+    } else if (field === 'mode') {
+      const prevMode = p.mode;
+      p.mode = el.value;
+      if (p.mode === 'duration' && !(Number(p.duration_minutes) > 0)) p.duration_minutes = 120;
+      if (p.mode === 'until' && (prevMode !== 'until' || !p.end_time || p.end_time === p.time)) p.end_time = schedTimeAdd(p.time, 120);
+      renderSchedPlans();
+    } else if (field === 'enabled') {
+      p.enabled = el.checked;
+      card.classList.toggle('is-off', !p.enabled);
+      updateSchedPlanHeader(p.id);
+    } else if (field === 'finish') {
+      p.finish_game = el.value === '1';
+    } else if (field === 'games' || field === 'dur-h' || field === 'dur-m') {
+      syncSchedNumbers(card, p);
+      updateSchedPlanHeader(p.id);
+    }
+  });
+  wrap.addEventListener('input', ev => {
+    const el = ev.target;
+    const card = el.closest('.plan-card');
+    const p = card && findSchedPlan(card.dataset.planId);
+    const field = el.dataset.field;
+    if (!p || !['games', 'dur-h', 'dur-m'].includes(field)) return;
+    syncSchedNumbers(card, p);
+    updateSchedPlanHeader(p.id);
+  });
+}
+function hydrateSchedPlans(cfg) {
+  const raw = Array.isArray(cfg.schedule_plans) ? cfg.schedule_plans : [];
+  schedDraft = raw.map(p => {
+    const time = /^\d{2}:\d{2}$/.test(String(p.time || '')) ? p.time : '08:00';
+    return {
+      id: (typeof p.id === 'string' && p.id) ? p.id : schedNewId(),
+      time,
+      mode: ['games', 'duration', 'until'].includes(p.mode) ? p.mode : 'games',
+      games: Number.isInteger(p.games) ? p.games : 3,
+      duration_minutes: Number.isInteger(p.duration_minutes) ? p.duration_minutes : 120,
+      end_time: /^\d{2}:\d{2}$/.test(String(p.end_time || '')) ? p.end_time : schedTimeAdd(time, 120),
+      days: Array.isArray(p.days) ? p.days.map(Number).filter(d => d >= 0 && d <= 6) : [0, 1, 2, 3, 4, 5, 6],
+      enabled: p.enabled !== false,
+      finish_game: p.finish_game !== false,
+    };
+  });
+  renderSchedPlans();
+}
+function addSchedPlan() {
+  const used = new Set(schedDraft.map(p => p.time));
+  const now = new Date();
+  let total = Math.ceil((now.getHours() * 60 + now.getMinutes() + 1) / 30) * 30;
+  let time = schedMinutesToTime(total);
+  for (let i = 0; i < 48 && used.has(time); i += 1) {
+    total += 30;
+    time = schedMinutesToTime(total);
+  }
+  schedDraft.push({
+    id: schedNewId(), time, mode: 'games', games: 3, duration_minutes: 120,
+    end_time: schedTimeAdd(time, 120), days: [0, 1, 2, 3, 4, 5, 6],
+    enabled: true, finish_game: true,
+  });
+  renderSchedPlans();
+  const cards = document.querySelectorAll('#sched-plans .plan-card');
+  if (cards.length) cards[cards.length - 1].scrollIntoView({ block: 'nearest' });
+}
+function collectSchedPlans() {
+  return schedDraft.map(p => {
+    const out = {
+      id: p.id, time: p.time, mode: p.mode,
+      days: (p.days || []).slice().sort((a, b) => a - b),
+      enabled: !!p.enabled,
+      finish_game: p.mode === 'games' ? true : !!p.finish_game,
+    };
+    if (p.mode === 'games') out.games = Number(p.games);
+    else if (p.mode === 'duration') out.duration_minutes = Number(p.duration_minutes);
+    else out.end_time = p.end_time;
+    return out;
+  });
+}
+function validateSchedDraft() {
+  const plans = collectSchedPlans();
+  for (let i = 0; i < plans.length; i += 1) {
+    const p = plans[i], label = `计划 ${i + 1}`;
+    if (!p.days.length) return `${label}：至少选择一天`;
+    if (p.mode === 'games' && !(Number.isInteger(p.games) && p.games >= 1 && p.games <= 999)) {
+      return `${label}：打满局数必须是 1–999 的整数`;
+    }
+    if (p.mode === 'duration' && !(Number.isInteger(p.duration_minutes) && p.duration_minutes >= 1 && p.duration_minutes <= 1440)) {
+      return `${label}：时长必须在 1 分钟到 24 小时之间`;
+    }
+    if (p.mode === 'until' && p.end_time === p.time) return `${label}：结束时间不能与开始时间相同`;
+  }
+  const overlap = (a, b) => a.days.some(d => b.days.includes(d));
+  for (let i = 0; i < plans.length; i += 1) {
+    for (let j = i + 1; j < plans.length; j += 1) {
+      if (!plans[i].enabled || !plans[j].enabled) continue;
+      if (plans[i].time === plans[j].time && overlap(plans[i], plans[j])) {
+        return `计划 ${i + 1} 与计划 ${j + 1} 的开始时间重复（${plans[i].time}）`;
+      }
+    }
+  }
+  return '';
+}
+
+function syncWatchRow() {
+  const headless = document.getElementById('s-headless').checked;
+  const row = document.getElementById('row-watch');
+  if (!row) return;
+  row.style.opacity = headless ? '1' : '.55';
+  row.title = headless ? '无头运行时可显示只读旁观小窗' : '需要先启用「无头运行」';
+}
+
 function openSettingsModal() {
   if (!latestState) return;
   const cfg = latestState.settings || {};
@@ -1168,6 +1708,9 @@ function openSettingsModal() {
   }
 
   document.getElementById('s-auto-launch').checked = !!cfg.auto_launch_browser;
+  document.getElementById('s-headless').checked = !!cfg.headless_mode;
+  document.getElementById('s-watch').checked = cfg.watch_window !== false;
+  syncWatchRow();
   document.getElementById('s-size').value = `${cfg.browser_width}x${cfg.browser_height}`;
   document.getElementById('s-ms-url').value = cfg.ms_url || '';
   document.getElementById('s-mitm-port').value = cfg.mitm_port ?? 10999;
@@ -1204,6 +1747,14 @@ function openSettingsModal() {
   document.getElementById('s-emoji-rate').value = String(Math.round((cfg.auto_reply_emoji_rate ?? 0.3) * 10) / 10);
   document.getElementById('s-dmin').value = cfg.delay_random_lower ?? 1.0;
   document.getElementById('s-dmax').value = cfg.delay_random_upper ?? 4.0;
+  document.getElementById('s-non-rand').value = cfg.non_random_threshold ?? 0.9;
+  document.getElementById('s-rev-th').value = cfg.reverse_allocation_probability_threshold ?? 0.5;
+  document.getElementById('s-rev-deg').value = cfg.reverse_allocation_probability_degree ?? 0.1;
+  document.getElementById('s-crand').value = cfg.completely_random_probability ?? 0.05;
+  document.getElementById('s-ptrunc').value = cfg.probability_truncation_threshold ?? 0.025;
+
+  document.getElementById('s-sched-enabled').checked = !!cfg.schedule_enabled;
+  hydrateSchedPlans(cfg);
 
   document.getElementById('s-join-level').value = String(cfg.auto_join_level ?? 1);
   document.getElementById('s-join-mode').value = cfg.auto_join_mode || '4E';
@@ -1216,6 +1767,10 @@ function closeSettingsModal() {
 }
 
 async function saveFullSettings() {
+  const schedErr = validateSchedDraft();
+  if (schedErr) { showToast(schedErr, true); return; }
+  const saveBtn = document.querySelector('#settings-modal .modal-foot .btn-primary');
+  if (saveBtn) saveBtn.disabled = true;
   const [bw, bh] = (document.getElementById('s-size').value || '1600x900').split('x').map(Number);
   const payload = {
     ui_theme: document.getElementById('s-ui-theme').value,
@@ -1226,6 +1781,8 @@ async function saveFullSettings() {
     enable_belief_radar: document.getElementById('s-belief-radar').checked,
     enable_belief_overlay: document.getElementById('s-belief-overlay').checked,
     auto_launch_browser: document.getElementById('s-auto-launch').checked,
+    headless_mode: document.getElementById('s-headless').checked,
+    watch_window: document.getElementById('s-watch').checked,
     browser_width: bw,
     browser_height: bh,
     ms_url: document.getElementById('s-ms-url').value,
@@ -1252,14 +1809,31 @@ async function saveFullSettings() {
     auto_reply_emoji_rate: parseFloat(document.getElementById('s-emoji-rate').value || '0'),
     delay_random_lower: parseFloat(document.getElementById('s-dmin').value || '1'),
     delay_random_upper: parseFloat(document.getElementById('s-dmax').value || '4'),
+    non_random_threshold: parseFloat(document.getElementById('s-non-rand').value || '0.9'),
+    reverse_allocation_probability_threshold: parseFloat(document.getElementById('s-rev-th').value || '0.5'),
+    reverse_allocation_probability_degree: parseFloat(document.getElementById('s-rev-deg').value || '0.1'),
+    completely_random_probability: parseFloat(document.getElementById('s-crand').value || '0.05'),
+    probability_truncation_threshold: parseFloat(document.getElementById('s-ptrunc').value || '0.025'),
+    schedule_enabled: document.getElementById('s-sched-enabled').checked,
+    schedule_plans: collectSchedPlans(),
     auto_join_level: parseInt(document.getElementById('s-join-level').value || '1', 10),
     auto_join_mode: document.getElementById('s-join-mode').value,
   };
-  const res = await sendAction('save_settings', payload);
-  if (res && res.ok) {
-    settingsHydrated = false;
-    closeSettingsModal();
-    showToast(res.need_restart_mitm ? '已保存（部分项重启生效）' : '已保存');
+  try {
+    const res = await sendAction('save_settings', payload);
+    if (res && res.ok) {
+      settingsHydrated = false;
+      closeSettingsModal();
+      showToast(res.need_restart_mitm ? '已保存（部分项重启生效）' : '已保存');
+    } else if (res) {
+      showToast(res.error || '保存失败', true);
+    } else {
+      showToast('保存失败', true);
+    }
+  } catch (err) {
+    showToast('保存失败: ' + String(err && err.message ? err.message : err), true);
+  } finally {
+    if (saveBtn) saveBtn.disabled = false;
   }
 }
 
@@ -1413,6 +1987,25 @@ function renderBeliefIfChanged(belief, enabled) {
   }).join('');
 }
 
+function renderSchedAgenda(sched) {
+  const el = document.getElementById('sched-agenda');
+  if (!el) return;
+  const plans = Array.isArray(sched && sched.plans) ? sched.plans : [];
+  if (!plans.length) { el.innerHTML = ''; return; }
+  el.innerHTML = plans.map(p => {
+    const cls = ['sched-item'];
+    if (!p.enabled) cls.push('off');
+    if (sched.enabled && sched.session_active && p.id === sched.active_plan_id) cls.push('active');
+    else if (sched.enabled && p.enabled && sched.next_on_at && p.next_at === sched.next_on_at) cls.push('next');
+    return `<div class="${cls.join(' ')}" title="${escHtml(p.rule_text || '')}">
+      <span class="sa-dot"></span>
+      <span class="sa-time">${escHtml(p.time || '--:--')}</span>
+      <span class="sa-rule">${escHtml(p.short_text || '')}</span>
+      <span class="sa-days">${escHtml(p.enabled ? (p.days_text || '') : '已暂停')}</span>
+    </div>`;
+  }).join('');
+}
+
 function renderState(data) {
   latestState = data;
   const st = data.status || {};
@@ -1447,7 +2040,7 @@ function renderState(data) {
 
   const btnB = document.getElementById('btn-browser');
   btnB.disabled = st.browser_running || st.client_type === 'PROXY';
-  btnB.textContent = st.browser_running ? '✓ 运行中' : '▶ 雀魂';
+  btnB.textContent = st.browser_running ? (st.browser_headless ? '✓ 无头运行' : '✓ 运行中') : '▶ 雀魂';
 
   const errEl = document.getElementById('err-banner');
   if (st.error) { errEl.style.display = 'block'; errEl.textContent = st.error; }
@@ -1488,6 +2081,24 @@ function renderState(data) {
   document.getElementById('model-modes').textContent = (st.bot_modes || []).join('/') || '--';
   document.getElementById('bot-info-txt').textContent = st.bot_info || cfg.model_file || '--';
 
+  // 定时托管状态卡
+  const sched = data.schedule || {};
+  const schedSum = document.getElementById('sched-summary');
+  if (schedSum) schedSum.textContent = sched.summary || '定时：未启用';
+  const schedNext = document.getElementById('sched-next');
+  if (schedNext) schedNext.textContent = sched.next_text || (sched.error || '');
+  const schedPill = document.getElementById('pill-schedule');
+  if (schedPill) {
+    const ph = sched.phase || 'off';
+    schedPill.textContent = sched.enabled ? (sched.phase_label || ph) : 'OFF';
+    schedPill.className = 'pill mono ' + (ph === 'error' ? 'err' : (ph === 'waiting_entry' || ph === 'draining') ? 'warn' : ((ph === 'on' || ph === 'starting') && sched.enabled ? 'ok' : ''));
+  }
+  const schedFp = JSON.stringify(sched);
+  if (schedFp !== lastFingerprints.schedule) {
+    lastFingerprints.schedule = schedFp;
+    renderSchedAgenda(sched);
+  }
+
   if (st.syncing) setPill('pill-calc', 'SYNC', 'warn');
   else if (st.calculating) setPill('pill-calc', 'THINK', 'warn');
   else if (st.in_game) setPill('pill-calc', 'LIVE', 'ok');
@@ -1510,6 +2121,7 @@ async function poll() {
   } catch (_) {}
   setTimeout(poll, UI_CONFIG.pollIntervalMs);
 }
+bindSchedPlansUi();
 poll();
 </script>
 </body>

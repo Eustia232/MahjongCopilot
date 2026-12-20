@@ -1,6 +1,6 @@
 {
-  "name": "MahjongCopilot · Next",
-  "short_name": "MJC Next",
+  "name": "MahjongCopilot",
+  "short_name": "MahjongCopilot",
   "description": "响应式日麻 AI 战术副屏与读牌雷达（localhost / HTTPS 可安装为 PWA）",
   "start_url": "./",
   "scope": "./",

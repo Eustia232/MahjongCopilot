@@ -9,6 +9,7 @@
 from dataclasses import dataclass, field
 import time
 import random
+import math
 import threading
 from typing import Iterable, Iterator
 
@@ -388,8 +389,10 @@ class Automation:
         op_step = game_state.last_op_step
         mjai_type = mjai_action['type']        
         
-        if self.st.ai_randomize_choice:     # randomize choice
-            mjai_action = self.randomize_action(mjai_action, gi) 
+        # 保留 fork 自定义的“随机变笨 v2”逻辑：每次出牌都经过 randomize_action，
+        # 由 non_random_threshold / reverse_allocation_* / completely_random_probability /
+        # probability_truncation_threshold 控制是否偏离模型首选。
+        mjai_action = self.randomize_action(mjai_action, gi)
         # Dahai action
         if  mjai_type == MjaiType.DAHAI:       
             if gi.self_reached:
@@ -424,21 +427,50 @@ class Automation:
         return True
     
     def randomize_action(self, action:dict, gi:GameInfo) -> dict:
-        """ Randomize ai choice: pick according to probaility from top 3 options"""
-        n = self.st.ai_randomize_choice     # randomize strength. 0 = no random, 5 = according to probability
-        if n == 0:
-            return action
+        """ Randomize ai choice (fork custom v2).
+
+        Controlled by five settings:
+          a = non_random_threshold
+          b = reverse_allocation_probability_threshold
+          c = reverse_allocation_probability_degree
+          d = completely_random_probability
+          e = probability_truncation_threshold
+        """
+        a = self.st.non_random_threshold
+        b = self.st.reverse_allocation_probability_threshold
+        c = self.st.reverse_allocation_probability_degree
+        d = self.st.completely_random_probability
+        e = self.st.probability_truncation_threshold
+
         mjai_type = action['type']
         if mjai_type == MjaiType.DAHAI:
             orig_pai = action['pai']
             options:dict = action['meta_options']            # e.g. {'1m':0.95, 'P':0.045, 'N':0.005, ...}
-            # get dahai options (tile only) from top 3
-            top_ops:list = [(k,v) for k,v in options[:3] if k in MJAI_TILES_SORTED]        
-            #pick from top3 according to probability
-            power = 1 / (0.2 * n)
-            sum_probs = sum([v**power for k,v in top_ops])
-            top_ops_powered = [(k, v**power/sum_probs) for k,v in top_ops]
-            
+            top_ops:list = [(k, v) for k, v in options[:6] if k in MJAI_TILES_SORTED]
+            if len(top_ops) < 1 or len(top_ops[0]) < 2:
+                return action
+            elif top_ops[0][1] >= a:
+                top_ops_powered = [(top_ops[0][0], 1)]
+            else:
+                # 截断低概率候选
+                for i, item in enumerate(top_ops):
+                    if item[1] < e:
+                        top_ops = top_ops[:i]
+                        break
+                if not top_ops:
+                    return action
+                if random.random() < d:
+                    # 以 d 的概率直接选择保留列表中的最后一位
+                    top_ops_powered = [(top_ops[-1][0], 1)]
+                else:
+                    if top_ops[0][1] <= b:
+                        top_ops_tmp = [(k, -math.log(max(v, 1e-12))) for k, v in top_ops]
+                    else:
+                        num = len(top_ops)
+                        top_ops_tmp = [(k, v * (1 - c) + 1 / num * c) for k, v in top_ops]
+                    sum_probs = sum([v for k, v in top_ops_tmp])
+                    top_ops_powered = [(k, v / sum_probs) for k, v in top_ops_tmp]
+
             # 1. Calculate cumulative probabilities
             cumulative_probs = [top_ops_powered[0][1]]
             for i in range(1, len(top_ops_powered)):
@@ -448,11 +480,13 @@ class Automation:
             rand_prob = random.random()  # Random float: 0.0 <= x < 1.0
             chosen_pai = orig_pai  # Default in case no option is selected, for safety
             prob = top_ops_powered[0][1]
+            orig_prob = top_ops[0][1] if len(top_ops[0]) > 1 else prob
             for i, cum_prob in enumerate(cumulative_probs):
                 if rand_prob < cum_prob:
                     chosen_pai = top_ops_powered[i][0]  # This is the selected key based on probability
                     prob = top_ops_powered[i][1]        # the probability
-                    orig_prob = top_ops[i][1]
+                    if i < len(top_ops):
+                        orig_prob = top_ops[i][1]
                     break
                 
             if chosen_pai == orig_pai:  # return original action if no change
@@ -468,7 +502,7 @@ class Automation:
                 'pai': chosen_pai,
                 'tsumogiri': tsumogiri
             }
-            msg = f"Randomized dahai: {change_str} ([{n}] {orig_prob*100:.1f}% -> {prob*100:.1f}%)"
+            msg = f"Randomized dahai: {change_str} ({orig_prob*100:.1f}% -> {prob*100:.1f}%)"
             LOGGER.debug(msg)
             return new_action
         # other MJAI types

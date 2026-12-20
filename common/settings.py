@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Callable
 from .log_helper import LOGGER
 from .lan_str import LanStr, LAN_OPTIONS
+from .scheduler import PlanValidationError, normalize_plans
 from . import utils
 
 DEFAULT_SETTING_FILE = 'settings.json'
@@ -74,6 +75,9 @@ class Settings:
         self.gui_set_dpi:bool = self._get_value("gui_set_dpi", True, self.valid_bool)
         self.browser_width:int = self._get_value("browser_width", 1280, lambda x: 0 < x < 19999)
         self.browser_height:int = self._get_value("browser_height", 720, lambda x: 0 < x < 19999)
+        # Headless game browser + optional read-only watch window (screenshot preview)
+        self.headless_mode:bool = self._get_value("headless_mode", False, self.valid_bool)
+        self.watch_window:bool = self._get_value("watch_window", True, self.valid_bool)
         self.ms_url:str = self._get_value("ms_url", "https://game.maj-soul.com/1/",self.valid_url)
         self.enable_chrome_ext:bool = self._get_value("enable_chrome_ext", False, self.valid_bool)
         self.mitm_port:int = self._get_value("mitm_port", 10999, self.valid_mitm_port)
@@ -116,6 +120,16 @@ class Settings:
         self.auto_emoji_intervel:float = self._get_value("auto_emoji_intervel", 5.0, lambda x: 1.0 < x < 30.0)
         self.auto_dahai_drag:bool = self._get_value("auto_dahai_drag", True, self.valid_bool)
         self.ai_randomize_choice:int = self._get_value("ai_randomize_choice", 1, lambda x: 0 <= x <= 5)
+        # fork custom v2 “AI 变笨” randomization parameters
+        self.non_random_threshold:float = self._get_value("non_random_threshold", 0.9, lambda x: 0 <= x <= 1)
+        self.reverse_allocation_probability_threshold:float = self._get_value(
+            "reverse_allocation_probability_threshold", 0.5, lambda x: 0 <= x <= 1)
+        self.reverse_allocation_probability_degree:float = self._get_value(
+            "reverse_allocation_probability_degree", 0.1, lambda x: 0 <= x <= 1)
+        self.completely_random_probability:float = self._get_value(
+            "completely_random_probability", 0.05, lambda x: 0 <= x <= 1)
+        self.probability_truncation_threshold:float = self._get_value(
+            "probability_truncation_threshold", 0.025, lambda x: 0 <= x <= 1)
         self.delay_random_lower:float = self._get_value("delay_random_lower", 1, lambda x: 0 <= x )
         self.delay_random_upper:float = self._get_value(
             "delay_random_upper",max(2, self.delay_random_lower), lambda x: x >= self.delay_random_lower)
@@ -124,7 +138,13 @@ class Settings:
         self.auto_join_game:bool = self._get_value("auto_join_game", False, self.valid_bool)
         self.auto_join_level:int = self._get_value("auto_join_level", 1, self.valid_game_level)
         self.auto_join_mode:int = self._get_value("auto_join_mode", utils.GAME_MODES[0], self.valid_game_mode)
-        
+
+        # Scheduled auto-play settings: master switch + unlimited-ish list of
+        # independent daily plans, each with its own start time and stop rule.
+        self.schedule_enabled:bool = self._get_value("schedule_enabled", False, self.valid_bool)
+        raw_plans = self._settings_dict.get("schedule_plans", [])
+        self.schedule_plans:list = self._normalize_schedule_plans(raw_plans)
+
         self.save_json()
         LOGGER.info("Settings initialized and saved to %s", self._json_file)
         
@@ -229,6 +249,17 @@ class Settings:
             if url.startswith(p):
                 return True
         return False
+
+    @staticmethod
+    def _normalize_schedule_plans(raw) -> list:
+        """Validate persisted plans; corrupted entries fall back to no plans."""
+        if raw is None:
+            return []
+        try:
+            return normalize_plans(raw)
+        except PlanValidationError as e:
+            LOGGER.warning("Invalid schedule_plans (%s); using no plans", e)
+            return []
 
     def valid_ui_theme(self, theme:str) -> bool:
         """校验 UI 皮肤是否在白名单内。"""

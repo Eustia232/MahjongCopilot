@@ -9,7 +9,7 @@ from io import BytesIO
 from playwright._impl._errors import TargetClosedError
 from playwright.sync_api import sync_playwright, BrowserContext, Page
 from common import utils
-from common.utils import Folder, FPSCounter, list_children
+from common.utils import Folder, list_children
 from common.log_helper import LOGGER
 
 # ---------------------------------------------------------------------------
@@ -106,7 +106,7 @@ class GameBrowser:
         """ initialize internal variables"""
         self.context:BrowserContext = None
         self.page:Page = None        # playwright page, only used by thread
-        self.fps_counter = FPSCounter()
+        self.headless:bool = False   # True while launched in headless mode
 
         # for tracking page info
         self._page_title:str = None
@@ -122,13 +122,15 @@ class GameBrowser:
     def __del__(self):
         self.stop()
 
-    def start(self, url:str, proxy:str=None, width:int=None, height:int=None, enable_chrome_ext:bool=False):
+    def start(self, url:str, proxy:str=None, width:int=None, height:int=None, enable_chrome_ext:bool=False,
+              headless:bool=False):
         """ Launch the browser in a thread, and start processing action queue
         params:
             url(str): url of the page to open upon browser launch
             proxy(str): proxy server to use. e.g. http://1.2.3.4:555"
             width, height: viewport width and height
             enable_ext: True to enable chrome extensions
+            headless: run Chromium without a visible browser window
         """
         # using thread here to avoid playwright sync api not usable in async context (textual) issue
         if self.is_running():
@@ -140,15 +142,17 @@ class GameBrowser:
             self.height = height
         self._clear_action_queue()
         self._stop_event.clear()
+        self.headless = bool(headless)
         self._browser_thread = threading.Thread(
             target=self._run_browser_and_action_queue,
-            args=(url, proxy, enable_chrome_ext),
+            args=(url, proxy, enable_chrome_ext, self.headless),
             name="BrowserThread",
             daemon=True)
         self._browser_thread.start()
 
 
-    def _run_browser_and_action_queue(self, url:str, proxy:str, enable_chrome_ext:bool=False):
+    def _run_browser_and_action_queue(self, url:str, proxy:str, enable_chrome_ext:bool=False,
+                                       headless:bool=False):
         """ run browser and keep processing action queue (blocking)"""
         
         if proxy:
@@ -177,7 +181,8 @@ class GameBrowser:
             "--disable-renderer-backgrounding",
             "--no-pings",
         ]
-        LOGGER.info('Starting Chromium, viewport=%dx%d, proxy=%s', self.width, self.height, proxy)
+        LOGGER.info('Starting Chromium, viewport=%dx%d, proxy=%s, headless=%s',
+                    self.width, self.height, proxy, headless)
         with sync_playwright() as playwright:
             if enable_chrome_ext:
                 try:
@@ -185,7 +190,7 @@ class GameBrowser:
                     chromium = playwright.chromium
                     self.context = chromium.launch_persistent_context(
                         user_data_dir=utils.sub_folder(Folder.BROWSER_DATA),
-                        headless=False,
+                        headless=headless,
                         viewport={'width': self.width, 'height': self.height},
                         proxy=proxy_object,
                         ignore_https_errors=True,
@@ -204,7 +209,7 @@ class GameBrowser:
                     chromium = playwright.chromium
                     self.context = chromium.launch_persistent_context(
                         user_data_dir=utils.sub_folder(Folder.BROWSER_DATA),
-                        headless=False,
+                        headless=headless,
                         viewport={'width': self.width, 'height': self.height},
                         proxy=proxy_object,
                         ignore_https_errors=True,
@@ -218,6 +223,11 @@ class GameBrowser:
             try:
                 self.page = self.context.new_page()
                 self.page.goto(url)
+                # launch_persistent_context opens with an initial about:blank tab;
+                # close it so only the game page remains.
+                if len(self.context.pages) == 2:
+                    initial_page = self.context.pages[0]
+                    initial_page.close()
             except Exception as e:
                 LOGGER.error('Error opening page. Check if certificate is installed. \n%s',e)
 
@@ -232,7 +242,6 @@ class GameBrowser:
             self._clear_action_queue()
             # keep running actions until stop event is set
             while self._stop_event.is_set() is False:
-                self.fps_counter.frame()
                 try:        # test if page is stil alive
                     if time.time() - self._last_update_time > 1:
                         self._page_title = self.page.title()
@@ -289,6 +298,10 @@ class GameBrowser:
             return True
         else:
             return False
+
+    def is_headless(self) -> bool:
+        """ True when the currently running Playwright browser is headless."""
+        return bool(getattr(self, "headless", False) and self.is_running())
 
     def is_page_normal(self):
         """ return True if page is loaded """
@@ -703,3 +716,62 @@ class GameBrowser:
         else:
             res_queue.put(None)
             LOGGER.debug("Page not loaded, no screenshot")
+
+    def capture_diagnostics(self, timeout:float=8.0) -> dict | None:
+        """Capture page screenshot + DOM hints for the external AI inspector.
+
+        Executes inside the browser thread via the action queue and returns a dict
+        containing a 'screenshot' bytes entry (callers persist it and strip it
+        before writing JSON). Returns None when the page is not ready.
+        """
+        if not self.is_page_normal():
+            return None
+        res_queue:queue.Queue = queue.Queue()
+        try:
+            self._action_queue.put(lambda: self._action_capture_diagnostics(res_queue))
+            return res_queue.get(True, timeout)
+        except queue.Empty:
+            return {"error": "capture_timeout"}
+        except Exception as e:  # pylint: disable=broad-except
+            LOGGER.error("Error capturing diagnostics: %s", e, exc_info=True)
+            return {"error": str(e)}
+
+    def _action_capture_diagnostics(self, res_queue:queue.Queue, time_ms:int=5000):
+        """Browser-thread task for capture_diagnostics."""
+        data = {
+            "captured_epoch": time.time(),
+            "url": None, "title": None, "ready_state": None,
+            "buttons": [], "dialogs": [], "canvases": [], "body_text": "",
+            "screenshot": None,
+        }
+        try:
+            info = self.page.evaluate(DIAG_PAGE_JS)
+            if isinstance(info, dict):
+                data.update({k: info.get(k) for k in (
+                    "url", "title", "ready_state", "buttons", "dialogs", "canvases", "body_text")})
+        except Exception as e:  # pylint: disable=broad-except
+            data["dom_error"] = str(e)[:300]
+        try:
+            data["screenshot"] = self.page.screenshot(timeout=time_ms)
+        except Exception as e:  # pylint: disable=broad-except
+            data["screenshot_error"] = str(e)[:300]
+        res_queue.put(data)
+
+
+DIAG_PAGE_JS = r"""
+() => {
+  const vis = (el) => { try { const r=el.getBoundingClientRect(); const cs=getComputedStyle(el);
+    return r.width>2 && r.height>2 && cs.display!=='none' && cs.visibility!=='hidden' && parseFloat(cs.opacity||'1')>0.05; } catch(e) { return false; } };
+  const txt = (el) => ((el.innerText || el.textContent || el.value || el.getAttribute('aria-label') || '') + '').replace(/\s+/g,' ').trim();
+  let buttons = [];
+  try { buttons = Array.from(document.querySelectorAll('button,[role="button"],a,input[type="button"],input[type="submit"]')).filter(vis).map(txt).filter(Boolean).slice(0,40); } catch(e) {}
+  let dialogs = [];
+  try { dialogs = Array.from(document.querySelectorAll('[role="dialog"],[aria-modal="true"],.modal,.popup,.dialog,.alert,.toast,.mask')).filter(vis).slice(0,12).map(el => ({tag: el.tagName, cls: String(el.className||'').slice(0,120), text: txt(el).slice(0,500)})); } catch(e) {}
+  let canvases = [];
+  try { canvases = Array.from(document.querySelectorAll('canvas')).filter(vis).map(c => ({id: String(c.id||''), w: c.width, h: c.height, cls: String(c.className||'').slice(0,80)})); } catch(e) {}
+  let bodyText = '';
+  try { bodyText = (document.body ? document.body.innerText : '').replace(/\n{2,}/g,'\n').trim().slice(0,1500); } catch(e) {}
+  return {url: String(location.href), title: String(document.title||''), ready_state: String(document.readyState||''),
+          buttons, dialogs, canvases, body_text: bodyText};
+}
+"""

@@ -1,5 +1,5 @@
 /**
- * MahjongCopilot · Next 跨端通信桥接层（bridge.js）
+ * MahjongCopilot 跨端通信桥接层（bridge.js）
  *
  * 职责与探测优先级（严格对齐 docs/API_AND_ONNX_CONTRACT.md 第 5 节）：
  *   1. Android 原生 WebView 桥接：探测 window.AndroidBridge，调用 getStateJson / postAction；
