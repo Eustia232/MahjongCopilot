@@ -593,6 +593,10 @@ class SchedulerService:
         if had_state:
             self._log_event("schedule_disabled", previous_phase=self._phase,
                             active_plan_id=self._active_plan_id)
+        try:
+            self.bm.release_session_forces("scheduler")
+        except Exception as exc:  # pylint: disable=broad-except
+            LOGGER.debug("release scheduler forces on disable failed: %s", exc)
         self._session_active = False
         self._active_plan_id = None
         self._active_plan = None
@@ -617,6 +621,10 @@ class SchedulerService:
                 LOGGER.debug("cancel pending shutdown on release failed: %s", exc)
         self._log_event("session_released", reason=reason, plan_id=self._active_plan_id,
                         pending_cancelled=pending_cancelled)
+        try:
+            self.bm.release_session_forces("scheduler")
+        except Exception as exc:  # pylint: disable=broad-except
+            LOGGER.debug("release scheduler forces failed: %s", exc)
         self._session_active = False
         self._active_plan_id = None
         self._active_plan = None
@@ -691,23 +699,22 @@ class SchedulerService:
         self._set_phase(PHASE_ON if in_game else PHASE_STARTING, "session_start")
 
     def _start_or_enable(self) -> None:
-        """Ensure browser, automation and auto-join are enabled for a plan."""
+        """Ensure browser runs; hard-bind automation/auto-join for this plan.
+
+        Runtime force flags are owned by :class:`BotManager`; the saved
+        ``enable_automation`` and ``auto_join_game`` settings are not read or
+        written, so their UI toggle state never changes.
+        """
+        try:
+            self.bm.acquire_session_forces("scheduler")
+        except Exception as exc:  # pylint: disable=broad-except
+            LOGGER.error("Scheduler acquire_session_forces failed: %s", exc, exc_info=True)
         try:
             if not self.bm.browser.is_running():
                 self.bm.start_browser()
         except Exception as exc:  # pylint: disable=broad-except
             LOGGER.error("Scheduler start_browser failed: %s", exc, exc_info=True)
             self._error_msg = f"启动浏览器失败: {exc}"
-        try:
-            if not bool(getattr(self.st, "enable_automation", False)):
-                self.bm.enable_automation()
-        except Exception as exc:  # pylint: disable=broad-except
-            LOGGER.error("Scheduler enable_automation failed: %s", exc, exc_info=True)
-        try:
-            if not bool(getattr(self.st, "auto_join_game", False)):
-                self.bm.enable_autojoin()
-        except Exception as exc:  # pylint: disable=broad-except
-            LOGGER.error("Scheduler enable_autojoin failed: %s", exc, exc_info=True)
 
     def _core_ready(self) -> bool:
         """True once BotManager has started MITM and created the local bot."""
@@ -883,9 +890,9 @@ class SchedulerService:
         self._log_event("entry_error", idle_s=round(idle_s, 1),
                         attempts=len(self.RETRY_BACKOFFS_S))
         try:
-            self.bm.disable_autojoin()
+            self.bm.release_session_forces("scheduler")
         except Exception as exc:  # pylint: disable=broad-except
-            LOGGER.debug("disable_autojoin during error failed: %s", exc)
+            LOGGER.debug("release scheduler forces during error failed: %s", exc)
         # Keep the browser open on purpose so a human / AI inspector can look.
         self.capture_diagnostics(reason="entry_error")
 
@@ -909,9 +916,11 @@ class SchedulerService:
             deadline=_iso(self._session_deadline(plan)),
         )
         try:
-            self.bm.disable_autojoin()
+            # Stop joining another game, but keep forced autoplay while the
+            # current game is being drained.
+            self.bm.release_session_forces("scheduler", automation=False, autojoin=True)
         except Exception as exc:  # pylint: disable=broad-except
-            LOGGER.warning("Scheduler disable_autojoin failed: %s", exc)
+            LOGGER.warning("Scheduler release autojoin force failed: %s", exc)
 
         if finish_current and in_game:
             self._set_phase(PHASE_DRAINING, reason)
@@ -940,9 +949,9 @@ class SchedulerService:
             "reason": reason,
         }
         try:
-            self.bm.disable_automation()
+            self.bm.release_session_forces("scheduler")
         except Exception as exc:  # pylint: disable=broad-except
-            LOGGER.debug("disable_automation stop failed: %s", exc)
+            LOGGER.debug("release scheduler forces stop failed: %s", exc)
         try:
             self.bm.cancel_browser_shutdown()
         except Exception:  # pylint: disable=broad-except
@@ -1031,9 +1040,17 @@ class SchedulerService:
             try:
                 if not self.bm.browser.is_running():
                     manual_missing.append("浏览器")
-                if not bool(getattr(self.st, "enable_automation", False)):
+                # Sessions hard-bind both controls; inspect effective runtime
+                # state rather than the user's saved toggle fields.
+                auto_ok = (self.bm.is_automation_effectively_enabled()
+                           if hasattr(self.bm, "is_automation_effectively_enabled")
+                           else True)
+                join_ok = (self.bm.is_autojoin_effectively_enabled()
+                           if hasattr(self.bm, "is_autojoin_effectively_enabled")
+                           else True)
+                if not auto_ok:
                     manual_missing.append("自动打牌")
-                if not bool(getattr(self.st, "auto_join_game", False)):
+                if not join_ok:
                     manual_missing.append("自动续局")
             except Exception:  # pylint: disable=broad-except
                 pass

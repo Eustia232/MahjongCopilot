@@ -139,6 +139,8 @@ class FakeBM:
         self.main_thread_exception = None
         self.game_error = None
         self.game_state = None
+        self.force_automation_owners = set()
+        self.force_autojoin_owners = set()
 
     # --- observed state ---
     def is_in_game(self):
@@ -166,6 +168,28 @@ class FakeBM:
         self.actions.append("start_browser")
         self.browser.running = True
 
+    def acquire_session_forces(self, owner):
+        self.actions.append(f"acquire_forces:{owner}")
+        self.force_automation_owners.add(owner)
+        self.force_autojoin_owners.add(owner)
+
+    def release_session_forces(self, owner, automation=True, autojoin=True):
+        self.actions.append(f"release_forces:{owner}:{int(automation)}{int(autojoin)}")
+        if automation:
+            self.force_automation_owners.discard(owner)
+        if autojoin:
+            self.force_autojoin_owners.discard(owner)
+
+    def release_all_session_forces(self):
+        self.force_automation_owners.clear()
+        self.force_autojoin_owners.clear()
+
+    def is_automation_effectively_enabled(self):
+        return bool(self.st.enable_automation or self.force_automation_owners)
+
+    def is_autojoin_effectively_enabled(self):
+        return bool(self.st.auto_join_game or self.force_autojoin_owners)
+
     def enable_automation(self):
         self.actions.append("enable_automation")
         self.st.enable_automation = True
@@ -189,6 +213,7 @@ class FakeBM:
         if not self.is_in_game():
             self.pending_browser_shutdown = False
             self.browser.stop(True)
+            self.release_all_session_forces()
 
     def cancel_browser_shutdown(self):
         self.actions.append("cancel_shutdown")
@@ -197,6 +222,7 @@ class FakeBM:
     def force_shutdown_browser(self):
         self.actions.append("force_shutdown")
         self.pending_browser_shutdown = False
+        self.release_all_session_forces()
         if self.browser.running:
             self.browser.stop(True)
 
@@ -378,7 +404,7 @@ class ServiceStateMachineTests(unittest.TestCase):
         if end_browser:
             self.bm.pending_browser_shutdown = False
             self.bm.browser.running = False
-            self.st.enable_automation = False
+            self.bm.release_all_session_forces()
         self._tick(now)
 
     # ------------------------------------------------------------------ examples
@@ -400,8 +426,10 @@ class ServiceStateMachineTests(unittest.TestCase):
         self.assertEqual(svc._active_plan_id, "morning")
         self.assertEqual(svc._phase, PHASE_STARTING)
         self.assertTrue(bm.browser.running)
-        self.assertTrue(st.enable_automation)
-        self.assertTrue(st.auto_join_game)
+        self.assertTrue(bm.is_automation_effectively_enabled())
+        self.assertTrue(bm.is_autojoin_effectively_enabled())
+        self.assertFalse(st.enable_automation)   # saved toggles stay untouched
+        self.assertFalse(st.auto_join_game)
 
         bm.in_game = True
         self._tick(dt(1, 1))
@@ -417,7 +445,8 @@ class ServiceStateMachineTests(unittest.TestCase):
             self._finish_game(dt(1, minute))
             self.assertTrue(svc._session_active)
             self.assertEqual(svc._phase, PHASE_STARTING)  # waiting for next game to begin
-            self.assertTrue(st.auto_join_game)
+            self.assertTrue(bm.is_autojoin_effectively_enabled())
+            self.assertFalse(st.auto_join_game)
             self.assertTrue(bm.browser.running)
             self.assertEqual(svc.get_status()["games_done"], n)
             bm.in_game = True
@@ -428,6 +457,8 @@ class ServiceStateMachineTests(unittest.TestCase):
         self.assertFalse(svc._session_active)
         self.assertEqual(svc._phase, PHASE_OFF)
         self.assertFalse(bm.browser.running)
+        self.assertFalse(bm.is_automation_effectively_enabled())
+        self.assertFalse(bm.is_autojoin_effectively_enabled())
         self.assertFalse(st.enable_automation)
         self.assertFalse(st.auto_join_game)
         self.assertEqual(svc._last_stop_reason, "games_done")
@@ -455,8 +486,10 @@ class ServiceStateMachineTests(unittest.TestCase):
         self.assertEqual(svc._active_plan_id, "afternoon")
         self.assertEqual(svc._phase, PHASE_STARTING)
         self.assertTrue(bm.browser.running)
-        self.assertTrue(st.enable_automation)
-        self.assertTrue(st.auto_join_game)
+        self.assertTrue(bm.is_automation_effectively_enabled())
+        self.assertTrue(bm.is_autojoin_effectively_enabled())
+        self.assertFalse(st.enable_automation)
+        self.assertFalse(st.auto_join_game)
         self.assertEqual(svc.get_status()["deadline_at"], dt(16, 0).isoformat())
 
         bm.in_game = True
@@ -475,8 +508,10 @@ class ServiceStateMachineTests(unittest.TestCase):
         self._tick(dt(16, 0))
         self.assertEqual(svc._phase, PHASE_DRAINING)
         self.assertTrue(svc._session_active)
+        self.assertFalse(bm.is_autojoin_effectively_enabled())
+        self.assertTrue(bm.is_automation_effectively_enabled())
         self.assertFalse(st.auto_join_game)
-        self.assertTrue(st.enable_automation)
+        self.assertFalse(st.enable_automation)
         self.assertTrue(bm.pending_browser_shutdown)
         self.assertTrue(bm.browser.running)
         status = svc.get_status()
@@ -503,8 +538,10 @@ class ServiceStateMachineTests(unittest.TestCase):
         self.assertEqual(svc.get_status()["games_done"], 0)
         self.assertEqual(svc.get_status()["games_target"], 3)
         self.assertTrue(bm.browser.running)
-        self.assertTrue(st.enable_automation)
-        self.assertTrue(st.auto_join_game)
+        self.assertTrue(bm.is_automation_effectively_enabled())
+        self.assertTrue(bm.is_autojoin_effectively_enabled())
+        self.assertFalse(st.enable_automation)
+        self.assertFalse(st.auto_join_game)
 
     # -------------------------------------------------------------- stop rules
     def test_duration_immediate_does_not_wait_for_current_game(self):
@@ -522,7 +559,8 @@ class ServiceStateMachineTests(unittest.TestCase):
         self.assertFalse(svc._session_active)
         self.assertFalse(bm.pending_browser_shutdown)
         self.assertFalse(bm.browser.running)
-        self.assertFalse(st.enable_automation)
+        self.assertFalse(bm.is_automation_effectively_enabled())
+        self.assertFalse(st.enable_automation)  # saved toggle also unchanged
         self.assertEqual(svc._last_stop_reason, "duration_reached")
 
     def test_until_stops_at_fixed_clock_across_midnight(self):
@@ -543,6 +581,7 @@ class ServiceStateMachineTests(unittest.TestCase):
         self.assertEqual(svc._phase, PHASE_DRAINING)
         self.assertEqual(svc._last_stop_reason, "until_reached")
         self.assertTrue(bm.pending_browser_shutdown)
+        self.assertFalse(bm.is_autojoin_effectively_enabled())
         self.assertFalse(st.auto_join_game)
 
     def test_until_same_day_can_stop_immediately_when_requested(self):
@@ -648,6 +687,7 @@ class ServiceStateMachineTests(unittest.TestCase):
         self._tick(dt(14, 0))
         self.assertEqual(svc._phase, PHASE_DRAINING)
         self.assertTrue(bm.pending_browser_shutdown)
+        self.assertFalse(bm.is_autojoin_effectively_enabled())
         self.assertFalse(st.auto_join_game)
 
         # Still playing the old game when the next plan's time arrives.
@@ -657,7 +697,8 @@ class ServiceStateMachineTests(unittest.TestCase):
         self.assertEqual(svc._phase, PHASE_ON)  # already in a game
         self.assertFalse(bm.pending_browser_shutdown)
         self.assertTrue(bm.browser.running)
-        self.assertTrue(st.auto_join_game)
+        self.assertTrue(bm.is_autojoin_effectively_enabled())
+        self.assertFalse(st.auto_join_game)
         self.assertEqual(svc._games_done, 0)
         self.assertIn("计划 2", svc.get_status()["summary"])
 
@@ -692,7 +733,8 @@ class ServiceStateMachineTests(unittest.TestCase):
         self.assertFalse(svc._session_active)
         self.assertFalse(bm.pending_browser_shutdown)
         self.assertTrue(bm.browser.running)   # manual/current run left untouched
-        self.assertTrue(st.enable_automation)
+        self.assertFalse(bm.is_automation_effectively_enabled())
+        self.assertFalse(st.enable_automation)  # saved toggle never changed
         self.assertIn("未启用", svc.get_status()["summary"])
 
         # Re-enabling inside the same occurrence must not re-fire it.
@@ -723,25 +765,28 @@ class ServiceStateMachineTests(unittest.TestCase):
         self.assertFalse(svc._session_active)
         self.assertFalse(bm.pending_browser_shutdown)
         self.assertTrue(bm.browser.running)
-        self.assertTrue(st.enable_automation)
+        self.assertFalse(bm.is_automation_effectively_enabled())
+        self.assertFalse(st.enable_automation)
         self.assertIn("暂无启用", svc.get_status()["summary"])
 
-    def test_manual_override_is_reported_not_fought(self):
+    def test_manual_setting_flip_is_ignored_while_session_force_is_bound(self):
         st, bm, svc = self.st, self.bm, self.svc
         st.schedule_enabled = True
         st.schedule_plans = [games_plan("p", "08:00", 3)]
         self._tick(dt(8, 0))
         bm.in_game = True
         self._tick(dt(8, 1))
-        st.enable_automation = False  # user flips automation off by hand
+        st.enable_automation = False  # saved UI preference is irrelevant in session
         actions_before = list(bm.actions)
         self._tick(dt(8, 2))
         self.assertEqual(bm.actions, actions_before)
         self.assertFalse(st.enable_automation)
+        self.assertTrue(bm.is_automation_effectively_enabled())
+        self.assertTrue(bm.is_autojoin_effectively_enabled())
         status = svc.get_status()
-        self.assertTrue(status["manual_override"])
-        self.assertIn("自动打牌", status["manual_missing"])
-        self.assertIn("手动关闭", status["summary"])
+        self.assertFalse(status["manual_override"])
+        self.assertNotIn("自动打牌", status["manual_missing"])
+        self.assertNotIn("手动关闭", status["summary"])
 
     # ------------------------------------------------------- configuration
     def test_enabled_with_no_plans_is_idle_with_hint(self):
@@ -817,6 +862,7 @@ class ServiceStateMachineTests(unittest.TestCase):
 
         self.assertEqual(svc._phase, PHASE_ERROR)
         self.assertFalse(svc._session_active)
+        self.assertFalse(bm.is_autojoin_effectively_enabled())
         self.assertFalse(st.auto_join_game)
         self.assertTrue(bm.browser.running)  # kept open for human/AI inspection
         self.assertEqual(bm.browser.capture_calls, 1 + 3 + 1)
@@ -832,7 +878,8 @@ class ServiceStateMachineTests(unittest.TestCase):
         self.assertTrue(svc._session_active)
         self.assertEqual(svc._phase, PHASE_STARTING)
         self.assertFalse(svc.get_status()["error"])
-        self.assertTrue(st.auto_join_game)
+        self.assertTrue(bm.is_autojoin_effectively_enabled())
+        self.assertFalse(st.auto_join_game)  # UI toggle remains untouched
 
     def test_polling_ticks_are_idempotent(self):
         st, bm, svc = self.st, self.bm, self.svc

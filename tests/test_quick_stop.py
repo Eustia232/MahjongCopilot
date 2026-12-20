@@ -43,7 +43,7 @@ def _new_manager(mode="off", games=3, minutes=30, finish=True, running=True, in_
     bm = BotManager.__new__(BotManager)
     bm.st = SimpleNamespace(
         quick_stop_mode=mode, quick_stop_games=games, quick_stop_minutes=minutes,
-        quick_stop_finish_game=finish, enable_automation=True,
+        quick_stop_finish_game=finish, enable_automation=False, auto_join_game=False,
         save_json=lambda: None,
         ms_url="https://example.invalid/", browser_width=1280, browser_height=720,
         enable_chrome_ext=False, headless_mode=True,
@@ -65,16 +65,23 @@ def _new_manager(mode="off", games=3, minutes=30, finish=True, running=True, in_
     bm.automation = SimpleNamespace(
         on_end_game=lambda: None,
         stop_previous=lambda: None,
+        runtime_force_automation=False,
+        runtime_force_autojoin=False,
+        stop_calls=0,
+        is_running_execution=lambda: False,
+        running_task_info=lambda: ("", ""),
     )
+    def _set_runtime_forces(automation=False, autojoin=False):
+        bm.automation.runtime_force_automation = bool(automation)
+        bm.automation.runtime_force_autojoin = bool(autojoin)
+    bm.automation.set_runtime_forces = _set_runtime_forces
+    def _stop_previous():
+        bm.automation.stop_calls += 1
+    bm.automation.stop_previous = _stop_previous
+    bm._session_force_lock = threading.RLock()
+    bm._force_automation_owners = set()
+    bm._force_autojoin_owners = set()
     bm.scheduler = SimpleNamespace(note_game_finished=lambda: None)
-    bm.quick_disabled_count = 0
-    bm.quick_saved_count = 0
-    def _disable():
-        bm.st.enable_automation = False
-        bm.quick_disabled_count += 1
-        bm.automation.stop_previous()
-    bm.disable_automation = _disable
-    bm.st.save_json = lambda: setattr(bm, "quick_saved_count", bm.quick_saved_count + 1)
     return bm
 
 
@@ -85,6 +92,10 @@ class QuickStopTests(unittest.TestCase):
         s = bm.get_quick_stop_status()
         self.assertTrue(s["active"])
         self.assertEqual((s["mode"], s["target"], s["games_done"]), ("games", 3, 0))
+        self.assertTrue(bm.is_automation_effectively_enabled())
+        self.assertTrue(bm.is_autojoin_effectively_enabled())
+        self.assertFalse(bm.st.enable_automation)
+        self.assertFalse(bm.st.auto_join_game)
 
         bm._process_end_game()  # game 1
         bm._process_end_game()  # game 2
@@ -95,8 +106,11 @@ class QuickStopTests(unittest.TestCase):
         bm._process_end_game()  # game 3 reaches target
         self.assertEqual(bm.browser.stop_calls, [True])
         self.assertFalse(bm.browser.is_running())
-        self.assertEqual(bm.quick_disabled_count, 1)
+        self.assertFalse(bm.is_automation_effectively_enabled())
+        self.assertFalse(bm.is_autojoin_effectively_enabled())
+        # Saved UI toggles were neither read nor written by quick-stop.
         self.assertFalse(bm.st.enable_automation)
+        self.assertFalse(bm.st.auto_join_game)
         s = bm.get_quick_stop_status()
         self.assertFalse(s["active"])
         self.assertTrue(s["triggered"])
@@ -126,6 +140,8 @@ class QuickStopTests(unittest.TestCase):
         bm._process_end_game()
         self.assertEqual(bm.browser.stop_calls, [True])
         self.assertFalse(bm.get_quick_stop_status()["active"])
+        self.assertFalse(bm.st.enable_automation)
+        self.assertFalse(bm.st.auto_join_game)
 
     def test_clock_limit_without_finish_game_closes_immediately(self):
         bm = _new_manager(mode="minutes", minutes=10, finish=False, running=True, in_game=True)
@@ -133,8 +149,9 @@ class QuickStopTests(unittest.TestCase):
         bm._quick_stop_deadline_mono = time.monotonic() - 0.1
         bm._check_quick_stop()
         self.assertEqual(bm.browser.stop_calls, [True])
-        self.assertEqual(bm.quick_disabled_count, 1)
-        self.assertGreaterEqual(bm.quick_saved_count, 1)
+        self.assertFalse(bm.is_automation_effectively_enabled())
+        self.assertFalse(bm.st.enable_automation)
+        self.assertGreaterEqual(bm.automation.stop_calls, 1)
         s = bm.get_quick_stop_status()
         self.assertFalse(s["active"])
         self.assertEqual(s["reason"], "time_reached")
@@ -153,12 +170,54 @@ class QuickStopTests(unittest.TestCase):
     def test_manual_force_close_disarms_limit(self):
         bm = _new_manager(mode="minutes", minutes=10, running=True)
         bm._arm_quick_stop()
+        self.assertTrue(bm.is_automation_effectively_enabled())
         bm.pending_browser_shutdown = True
         bm.force_shutdown_browser()
         self.assertEqual(bm.browser.stop_calls, [True])
         self.assertFalse(bm.pending_browser_shutdown)
         self.assertFalse(bm.get_quick_stop_status()["active"])
         self.assertFalse(bm.get_quick_stop_status()["triggered"])
+        self.assertFalse(bm.is_automation_effectively_enabled())
+        self.assertFalse(bm.is_autojoin_effectively_enabled())
+        self.assertFalse(bm.st.enable_automation)
+
+    def test_forced_runtime_survives_user_toggle_preferences(self):
+        bm = _new_manager(mode="games", games=2, running=True)
+        bm._arm_quick_stop()
+        self.assertTrue(bm.is_automation_forced())
+        self.assertTrue(bm.is_autojoin_forced())
+        # Flipping saved preferences during a hard-bound session must neither
+        # clear the force nor abort its running task.
+        BotManager.disable_automation(bm)
+        BotManager.disable_autojoin(bm)
+        self.assertFalse(bm.st.enable_automation)
+        self.assertFalse(bm.st.auto_join_game)
+        self.assertTrue(bm.is_automation_effectively_enabled())
+        self.assertTrue(bm.is_autojoin_effectively_enabled())
+        self.assertEqual(bm.automation.stop_calls, 0)
+        status = bm.get_runtime_control_status()
+        self.assertEqual(status["automation_owners"], ["quick_stop"])
+        self.assertTrue(status["force_automation"] and status["force_autojoin"])
+
+    def test_automation_effective_flags_without_writing_settings(self):
+        from game.automation import Automation
+        automation = Automation.__new__(Automation)
+        automation.st = SimpleNamespace(enable_automation=False, auto_join_game=False)
+        automation.executor = SimpleNamespace(is_page_normal=lambda: True)
+        automation._task = None
+        automation._runtime_force_automation = False
+        automation._runtime_force_autojoin = False
+        self.assertFalse(automation.can_automate())
+        self.assertFalse(automation.autojoin_enabled())
+        automation.set_runtime_forces(True, True)
+        self.assertTrue(automation.can_automate())
+        self.assertTrue(automation.automation_enabled())
+        self.assertTrue(automation.autojoin_enabled())
+        self.assertFalse(automation.st.enable_automation)
+        self.assertFalse(automation.st.auto_join_game)
+        automation.set_runtime_forces(False, False)
+        self.assertFalse(automation.can_automate())
+        self.assertFalse(automation.autojoin_enabled())
 
     def test_off_mode_and_settings_validation(self):
         bm = _new_manager(mode="off", running=True)
@@ -192,6 +251,18 @@ class QuickStopTests(unittest.TestCase):
         source = (ROOT / "gui" / "web_ui.py").read_text(encoding="utf-8")
         self.assertIn('elif action == "stop_browser":', source)
         self.assertIn("bm.force_shutdown_browser()", source)
+
+    def test_settings_have_no_save_button_and_auto_apply_edits(self):
+        html = (ROOT / "gui" / "web" / "index.html").read_text(encoding="utf-8")
+        modal = html[html.index('id="settings-modal"'):html.index('<!-- 局域网副屏 PIN')]
+        self.assertNotIn("saveFullSettings()", modal)
+        self.assertNotIn(">保存</button>", modal)
+        self.assertNotIn(">取消</button>", modal)
+        for marker in ("scheduleSettingsAutoSave", "settingsSaving",
+                       "scheduleSettingsAutoSave(650)", "scheduleSettingsAutoSave(120)",
+                       "if (settingsSaveTimer !== null) {",
+                       "已生效", "const settingsModalNode = document.getElementById('settings-modal')"):
+            self.assertIn(marker, html)
 
 
 class _TabParser(HTMLParser):

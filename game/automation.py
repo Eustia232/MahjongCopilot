@@ -292,6 +292,10 @@ class Automation:
         self._task:AutomationTask = None        # the task thread        
         # One reaction gets one randomized decision, including across retries.
         self._discard_decision_cache = None
+        # Ephemeral session overrides (scheduled plan / quick-stop limit).
+        # They never write the user's enable_automation / auto_join_game fields.
+        self._runtime_force_automation:bool = False
+        self._runtime_force_autojoin:bool = False
         self.ui_state:UiState = UiState.NOT_RUNNING   # Where game UI is at. initially not running 
         
         self.last_emoji_time:float = 0.0        # timestamp of last emoji sent   
@@ -316,10 +320,25 @@ class Automation:
             LOGGER.info("Stopping previous action: %s", self._task.name)
             self._task.stop()
             self._task = None
+
+    def set_runtime_forces(self, automation:bool=False, autojoin:bool=False):
+        """Set non-persisted session overrides controlled by BotManager."""
+        self._runtime_force_automation = bool(automation)
+        self._runtime_force_autojoin = bool(autojoin)
+
+    def automation_enabled(self) -> bool:
+        """Effective autoplay state: user setting OR active session force."""
+        return bool(getattr(self.st, "enable_automation", False) or
+                    getattr(self, "_runtime_force_automation", False))
+
+    def autojoin_enabled(self) -> bool:
+        """Effective auto-join state: user setting OR active session force."""
+        return bool(getattr(self.st, "auto_join_game", False) or
+                    getattr(self, "_runtime_force_autojoin", False))
             
     def can_automate(self, cancel_on_running:bool=False, limit_state:UiState=None) -> bool:
         """return True if automation conditions met """
-        if not self.st.enable_automation: # automation not enabled
+        if not self.automation_enabled(): # automation not enabled
             return False
         if not self.executor.is_page_normal():  # browser is not running
             return False
@@ -786,7 +805,7 @@ class Automation:
         """Automate Game end go back to menu"""  
         if not self.can_automate():
             return False
-        if self.st.auto_join_game is False:
+        if not self.autojoin_enabled():
             return False
         self.stop_previous()
 
@@ -813,7 +832,7 @@ class Automation:
         """ Automate join next game """
         if not self.can_automate():
             return False
-        if self.st.auto_join_game is False:
+        if not self.autojoin_enabled():
             return False
         self.stop_previous()
         desc = f"Joining game (level={self.st.auto_join_level}, mode={self.st.auto_join_mode})"

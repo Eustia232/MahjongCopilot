@@ -539,6 +539,10 @@ def _snapshot(
                 bm.get_quick_stop_status()
                 if hasattr(bm, "get_quick_stop_status") else {}
             ),
+            "runtime_control": (
+                bm.get_runtime_control_status()
+                if hasattr(bm, "get_runtime_control_status") else {}
+            ),
         },
         "settings": {
             "auto_launch_browser": bool(st.auto_launch_browser),

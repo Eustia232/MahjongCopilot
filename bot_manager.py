@@ -57,6 +57,11 @@ class BotManager:
         self._quick_stop_games_done:int = 0
         self._quick_stop_started_mono:float | None = None
         self._quick_stop_deadline_mono:float | None = None
+        # Runtime-only overrides used by scheduled sessions / quick-stop runs.
+        # Owners are independent; user setting values are never mutated.
+        self._session_force_lock = threading.RLock()
+        self._force_automation_owners:set[str] = set()
+        self._force_autojoin_owners:set[str] = set()
         self.scheduler:SchedulerService = SchedulerService(self, setting)
 
         self._thread:threading.Thread = None
@@ -72,6 +77,83 @@ class BotManager:
         self.game_exception:Exception = None            # game run time error (but does not break main thread)        
         
         
+    def _sync_session_forces(self):
+        """Push runtime-only overrides down to Automation (never to settings)."""
+        with self._session_force_lock:
+            force_auto = bool(self._force_automation_owners)
+            force_join = bool(self._force_autojoin_owners)
+        automation = getattr(self, "automation", None)
+        if automation is not None and hasattr(automation, "set_runtime_forces"):
+            automation.set_runtime_forces(force_auto, force_join)
+
+    def acquire_session_forces(self, owner:str):
+        """Hard-bind autoplay + auto-join for one task/session owner."""
+        with self._session_force_lock:
+            self._force_automation_owners.add(str(owner))
+            self._force_autojoin_owners.add(str(owner))
+            self._sync_session_forces()
+
+    def release_session_forces(self, owner:str, automation:bool=True, autojoin:bool=True):
+        """Release selected runtime overrides; user setting values remain intact."""
+        stop_join_task = False
+        with self._session_force_lock:
+            if automation:
+                self._force_automation_owners.discard(str(owner))
+            if autojoin:
+                self._force_autojoin_owners.discard(str(owner))
+            self._sync_session_forces()
+            if autojoin and not self._effective_autojoin_enabled():
+                stop_join_task = True
+        if stop_join_task and getattr(self, "automation", None) is not None:
+            try:
+                if self.automation.is_running_execution():
+                    name, _d = self.automation.running_task_info()
+                    if name in (JOIN_GAME, END_GAME):
+                        self.automation.stop_previous()
+            except Exception:  # pylint: disable=broad-except
+                pass
+
+    def release_all_session_forces(self):
+        """Clear overrides when the associated browser/task has stopped."""
+        with self._session_force_lock:
+            self._force_automation_owners.clear()
+            self._force_autojoin_owners.clear()
+            self._sync_session_forces()
+
+    def is_automation_forced(self) -> bool:
+        with self._session_force_lock:
+            return bool(self._force_automation_owners)
+
+    def is_autojoin_forced(self) -> bool:
+        with self._session_force_lock:
+            return bool(self._force_autojoin_owners)
+
+    def _effective_automation_enabled(self) -> bool:
+        return bool(getattr(self.st, "enable_automation", False) or self.is_automation_forced())
+
+    def _effective_autojoin_enabled(self) -> bool:
+        return bool(getattr(self.st, "auto_join_game", False) or self.is_autojoin_forced())
+
+    def is_automation_effectively_enabled(self) -> bool:
+        return self._effective_automation_enabled()
+
+    def is_autojoin_effectively_enabled(self) -> bool:
+        return self._effective_autojoin_enabled()
+
+    def get_runtime_control_status(self) -> dict:
+        """Read-only diagnostics for effective vs saved UI toggle state."""
+        with self._session_force_lock:
+            return {
+                "enable_automation": bool(getattr(self.st, "enable_automation", False)),
+                "auto_join_game": bool(getattr(self.st, "auto_join_game", False)),
+                "force_automation": bool(self._force_automation_owners),
+                "force_autojoin": bool(self._force_autojoin_owners),
+                "effective_automation": self._effective_automation_enabled(),
+                "effective_autojoin": self._effective_autojoin_enabled(),
+                "automation_owners": sorted(self._force_automation_owners),
+                "autojoin_owners": sorted(self._force_autojoin_owners),
+            }
+
     def start(self):
         """ Start bot manager thread"""
         self._thread = threading.Thread(
@@ -176,6 +258,7 @@ class BotManager:
             self._quick_stop_games_done = 0
             self._quick_stop_started_mono = None
             self._quick_stop_deadline_mono = None
+        self.release_session_forces("quick_stop")
 
     def _arm_quick_stop(self, reason: str = "browser_start"):
         """Arm configured quick limit from this instant (fresh counters)."""
@@ -202,6 +285,7 @@ class BotManager:
                 self._quick_stop_deadline_mono = now + minutes * 60.0
                 LOGGER.info("Quick stop armed: %d minute(s), finish_current_game=%s (reason=%s)",
                             minutes, self._quick_stop_finish_game, reason)
+        self.acquire_session_forces("quick_stop")
 
     def configure_quick_stop(self):
         """Re-arm a running session or clear runtime when browser is stopped."""
@@ -246,6 +330,7 @@ class BotManager:
                 self.pending_browser_shutdown = True
                 trigger = True
         if trigger:
+            self.release_session_forces("quick_stop", automation=False, autojoin=True)
             LOGGER.info("Quick stop: completed %d/%d game(s); closing browser after this game", done, target)
 
     def _check_quick_stop(self):
@@ -270,17 +355,18 @@ class BotManager:
                 self._quick_stop_reason = "time_reached"
                 immediate = True
         if wait_game:
+            self.release_session_forces("quick_stop", automation=False, autojoin=True)
             LOGGER.info("Quick stop: time limit reached while in game; will close after current game")
             return
         if not immediate:
             return
         LOGGER.info("Quick stop: time limit reached; closing browser now")
         self.pending_browser_shutdown = False
+        self.release_session_forces("quick_stop")
         try:
-            self.disable_automation()
-            self.st.save_json()
+            self.automation.stop_previous()
         except Exception as exc:  # pylint: disable=broad-except
-            LOGGER.debug("Quick stop disable_automation failed: %s", exc)
+            LOGGER.debug("Quick stop stop_previous failed: %s", exc)
         try:
             if self.browser.is_running():
                 self.browser.stop(True)
@@ -297,6 +383,11 @@ class BotManager:
             self.pending_browser_shutdown = False
             if self.browser.is_running():
                 self.browser.stop(True)
+            self.release_all_session_forces()
+            try:
+                self.automation.stop_previous()
+            except Exception:  # pylint: disable=broad-except
+                pass
             self._clear_quick_stop_runtime()
 
     def cancel_browser_shutdown(self):
@@ -308,6 +399,11 @@ class BotManager:
         self.pending_browser_shutdown = False
         if self.browser.is_running():
             self.browser.stop(True)
+        self.release_all_session_forces()
+        try:
+            self.automation.stop_previous()
+        except Exception:  # pylint: disable=broad-except
+            pass
         self._clear_quick_stop_runtime()
 
     def is_browser_zoom_off(self):
@@ -382,7 +478,10 @@ class BotManager:
         """ disable automation"""
         LOGGER.debug("Bot Manager disabling automation")
         self.st.enable_automation = False
-        self.automation.stop_previous()
+        # A scheduled / quick-stop session hard-binds automation at runtime;
+        # flipping the saved preference must not interrupt that active task.
+        if not self.is_automation_forced():
+            self.automation.stop_previous()
         
         
     def enable_autojoin(self):
@@ -395,8 +494,8 @@ class BotManager:
         """ disable autojoin"""
         LOGGER.debug("Disabling Auto Join")
         self.st.auto_join_game = False
-        # stop any lobby tasks
-        if self.automation.is_running_execution():
+        # stop any lobby tasks unless a runtime session still hard-binds it
+        if not self.is_autojoin_forced() and self.automation.is_running_execution():
             name, _d = self.automation.running_task_info()
             if name in (JOIN_GAME, END_GAME):
                 self.automation.stop_previous()
@@ -655,10 +754,13 @@ class BotManager:
         if self.pending_browser_shutdown:
             LOGGER.info("Shutting down browser after game end.")
             self.pending_browser_shutdown = False
+            # Runtime-only overrides end here. Never flip the user's saved
+            # automation / auto-join toggle values when a session finishes.
+            self.release_all_session_forces()
             try:
-                self.disable_automation()
+                self.automation.stop_previous()
             except Exception as e:  # pylint: disable=broad-except
-                LOGGER.debug("disable_automation after game end failed: %s", e)
+                LOGGER.debug("automation.stop_previous after game end failed: %s", e)
             if self.browser.is_running():
                 self.browser.stop(True)
             with self._quick_stop_lock:
@@ -718,7 +820,7 @@ class BotManager:
             model_text += self.st.lan().MODEL_NOT_LOADED
         
         # autoplay
-        if self.st.enable_automation:
+        if self.is_automation_effectively_enabled():
             autoplay_text = '✅' + self.st.lan().AUTOPLAY + ': ' + self.st.lan().ON
         else:
             autoplay_text = '⬛' + self.st.lan().AUTOPLAY + ': ' + self.st.lan().OFF

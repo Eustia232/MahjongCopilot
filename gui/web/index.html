@@ -1401,14 +1401,10 @@
           添加计划
         </button>
         <div class="sched-tip">
-          <b>玩法：</b>每场从开始时间独立计时，到条件后关闭浏览器并停用自动打牌，下一场到点会自动再启动。
+          <b>玩法：</b>每场从开始时间独立计时，到条件后关闭浏览器并结束本轮自动打牌，下一场到点会自动再启动。定时任务运行期间强制自动打牌与自动加入，不改动设置中的这两个开关。
           到点时若还在对局，可自选「打完本局再停」或「立即停止」；若下一场先到点，新计划会直接接管。
         </div>
       </div>
-    </div>
-    <div class="modal-foot">
-      <button class="btn btn-ghost" onclick="closeSettingsModal()">取消</button>
-      <button class="btn btn-primary" onclick="saveFullSettings()">保存</button>
     </div>
   </div>
 </div>
@@ -2068,14 +2064,34 @@ document.getElementById('s-watch').checked = cfg.watch_embedded !== false;
 }
 
 function closeSettingsModal() {
+  if (settingsSaveTimer !== null) {
+    clearTimeout(settingsSaveTimer);
+    settingsSaveTimer = null;
+    saveFullSettings(true);
+  }
   document.getElementById('settings-modal').classList.remove('open');
 }
 
-async function saveFullSettings() {
+let settingsSaveTimer = null;
+let settingsSaving = false;
+let settingsSaveQueued = false;
+
+function scheduleSettingsAutoSave(delayMs = 180) {
+  if (settingsSaveTimer !== null) clearTimeout(settingsSaveTimer);
+  settingsSaveTimer = setTimeout(() => {
+    settingsSaveTimer = null;
+    saveFullSettings(true);
+  }, delayMs);
+}
+
+async function saveFullSettings(auto = true) {
+  if (settingsSaving) {
+    settingsSaveQueued = true;
+    return;
+  }
   const schedErr = validateSchedDraft();
   if (schedErr) { showToast(schedErr, true); return; }
-  const saveBtn = document.querySelector('#settings-modal .modal-foot .btn-primary');
-  if (saveBtn) saveBtn.disabled = true;
+  settingsSaving = true;
   const [bw, bh] = (document.getElementById('s-size').value || '1600x900').split('x').map(Number);
   const payload = {
     ui_theme: document.getElementById('s-ui-theme').value,
@@ -2124,17 +2140,27 @@ async function saveFullSettings() {
     const res = await sendAction('save_settings', payload);
     if (res && res.ok) {
       settingsHydrated = false;
-      closeSettingsModal();
-      showToast(res.need_restart_mitm ? '已保存（部分项重启生效）' : '已保存');
+      const savedCfg = (res.state && res.state.settings) || {};
+      if (document.activeElement !== document.getElementById('s-akagi-key')) {
+        resetCredential('s-akagi-key', savedCfg.akagi_ot_apikey_configured);
+      }
+      if (document.activeElement !== document.getElementById('s-mjapi-secret')) {
+        resetCredential('s-mjapi-secret', savedCfg.mjapi_secret_configured);
+      }
+      showToast(res.need_restart_mitm ? '已生效（部分项重启生效）' : '已生效');
     } else if (res) {
-      showToast(res.error || '保存失败', true);
+      showToast(res.error || '设置未生效', true);
     } else {
-      showToast('保存失败', true);
+      showToast('设置未生效', true);
     }
   } catch (err) {
-    showToast('保存失败: ' + String(err && err.message ? err.message : err), true);
+    showToast('设置未生效: ' + String(err && err.message ? err.message : err), true);
   } finally {
-    if (saveBtn) saveBtn.disabled = false;
+    settingsSaving = false;
+    if (settingsSaveQueued) {
+      settingsSaveQueued = false;
+      scheduleSettingsAutoSave(160);
+    }
   }
 }
 
@@ -2970,6 +2996,33 @@ if (logViewInit) logViewInit.addEventListener('scroll', onLogViewScroll, { passi
 document.addEventListener('keydown', ev => {
   if (ev.key === 'Escape' && logDrawerOpen) closeLogDrawer();
 });
+// 设置弹窗：没有保存按钮，所有修改在完成编辑后自动保存并立即生效。
+const settingsModalNode = document.getElementById('settings-modal');
+if (settingsModalNode) {
+  settingsModalNode.addEventListener('change', ev => {
+    if (ev.target && ev.target.matches('#settings-modal input, #settings-modal select, #settings-modal textarea')) {
+      scheduleSettingsAutoSave(120);
+    }
+  });
+  settingsModalNode.addEventListener('input', ev => {
+    const el = ev.target;
+    if (!el || el.tagName !== 'INPUT') return;
+    const type = String(el.type || 'text').toLowerCase();
+    if (!['text', 'number', 'url', 'search'].includes(type)) return;
+    // Text/number edits auto-apply after a short pause; password/API keys
+    // apply on blur/change so partial secrets are never sent mid-typing.
+    scheduleSettingsAutoSave(650);
+  });
+  settingsModalNode.addEventListener('click', ev => {
+    const btn = ev.target && ev.target.closest('button');
+    if (!btn) return;
+    const onclick = btn.getAttribute('onclick') || '';
+    if (btn.classList.contains('sched-add') || btn.dataset.act === 'remove' ||
+        btn.dataset.act === 'day' || onclick.startsWith('markCredentialForRemoval')) {
+      scheduleSettingsAutoSave(160);
+    }
+  });
+}
 bindNativeTitlebar();
 poll();
 </script>
