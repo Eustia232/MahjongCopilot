@@ -21,6 +21,7 @@
       state: '/api/state',
       action: '/api/action',
       auth: '/api/auth',
+      logs: '/api/logs',
       tilesPrefix: 'tiles/',
     }),
     defaultTimeoutMs: 5000,
@@ -208,6 +209,24 @@
   }
 
   /**
+   * 读取本机实时日志增量（桌面端回环地址专用；返回 {ok, name, offset, data, ...}）
+   * @param {string} query 形如 offset=123&name=xxx.log 或 tail=65536
+   */
+  async function getLogs(query) {
+    if (hasAndroidBridge() || hasIosBridge()) {
+      return { ok: false, error: '实时日志仅桌面端可用' };
+    }
+    const url = getApiBase() + BRIDGE_CONFIG.endpoints.logs + (query ? '?' + query : '');
+    try {
+      const res = await fetch(url, { cache: 'no-store', headers: buildHeaders() });
+      const data = await res.json();
+      return data;
+    } catch (err) {
+      return { ok: false, error: String(err && err.message ? err.message : err) };
+    }
+  }
+
+  /**
    * 发送控制动作（对齐 /api/action 白名单）
    * @param {string} action 动作名
    * @param {object} payload 附加参数
@@ -301,6 +320,7 @@
     setToken: writeStoredToken,
     clearToken: function () { writeStoredToken(''); },
     getState,
+    getLogs,
     postAction,
     authWithPin,
     getTileUrl,

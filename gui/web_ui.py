@@ -20,13 +20,13 @@ from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
-from urllib.parse import unquote, urlparse
+from urllib.parse import parse_qs, unquote, urlparse
 
 from bot import MODEL_TYPE_STRINGS
 from bot_manager import BotManager, mjai_reaction_2_guide
 from common import utils
 from common.lan_str import LAN_OPTIONS
-from common.log_helper import LOGGER
+from common.log_helper import LOGGER, LogHelper
 from common.mj_helper import GameInfo, MJAI_AKA_DORAS, MJAI_TILES_34, MjaiType
 from common.scheduler import PlanValidationError as _SchedulePlanError
 from common.scheduler import normalize_plans as _normalize_schedule_plans
@@ -66,7 +66,14 @@ STATIC_TEXT_ASSETS: Dict[str, Tuple[str, str, str]] = {
     "/index.html": ("index.html", "text/html; charset=utf-8", "no-store"),
     "/bridge.js": ("bridge.js", "application/javascript; charset=utf-8", "no-store"),
     "/manifest.json": ("manifest.json", "application/manifest+json; charset=utf-8", "no-store"),
+    "/icon.png": ("icon.png", "image/png", "public, max-age=86400"),
+    "/icon-192.png": ("icon-192.png", "image/png", "public, max-age=86400"),
 }
+
+# Local live-log viewer limits (byte-oriented incremental tailing).
+LOG_TAIL_DEFAULT_BYTES = 131072
+LOG_TAIL_MAX_BYTES = 1048576
+LOG_CHUNK_MAX_BYTES = 262144
 
 # 赤宝牌到 34 种标准牌的归一化映射（契约第 3.1 节）
 # 注意：common.mj_helper.MJAI_TILES_34 末尾含占位符 "?"（共 35 项），此处显式剔除取严格 34 维
@@ -339,6 +346,131 @@ def _build_schedule_snapshot(bm) -> dict:
     except Exception as exc:  # pylint: disable=broad-except
         LOGGER.warning("build schedule snapshot failed: %s", exc)
     return {"enabled": False, "phase": "off", "summary": "定时：未启用", "next_text": ""}
+
+
+def _active_log_path() -> Optional[Path]:
+    """Return the current process log file, falling back to newest matching log."""
+    name = getattr(LogHelper, "log_file_name", None)
+    if isinstance(name, str) and name:
+        path = Path(name)
+        try:
+            if path.is_file():
+                return path
+        except OSError:
+            pass
+    try:
+        log_dir = Path(utils.sub_folder(utils.Folder.LOG))
+        candidates = []
+        for path in log_dir.glob("majsoul_copilot_*.log"):
+            try:
+                if path.is_file():
+                    candidates.append((path.stat().st_mtime, path))
+            except OSError:
+                continue
+        if candidates:
+            candidates.sort(key=lambda item: item[0], reverse=True)
+            return candidates[0][1]
+    except Exception:  # pylint: disable=broad-except
+        pass
+    return None
+
+
+def read_log_stream(
+    offset: int = 0,
+    tail_bytes: int = 0,
+    expected_name: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Read a complete-line UTF-8 chunk from the active log (local viewer only).
+
+    Initial/tail or reset requests return the last *tail_bytes* bytes aligned
+    to a line start.  Incremental requests read forward from *offset* and only
+    return complete newline-terminated lines so UTF-8 characters are never
+    split across responses.  The caller asks again if ``has_more`` is true.
+    """
+    path = _active_log_path()
+    if path is None:
+        return {"ok": True, "name": "", "size": 0, "mtime": 0, "offset": 0,
+                "data": "", "reset": True, "has_more": False, "missing": True}
+    try:
+        stat = path.stat()
+        size = int(stat.st_size)
+    except OSError:
+        return {"ok": False, "error": "log unavailable"}
+
+    # A different/new log file (e.g. after a restart) resets the reader to tail.
+    if expected_name and expected_name != path.name:
+        tail_bytes = max(tail_bytes, LOG_TAIL_DEFAULT_BYTES)
+
+    reset = False
+    has_more = False
+    raw = b""
+    new_offset = 0
+    try:
+        if tail_bytes > 0 or offset < 0 or offset > size:
+            tail = max(0, min(int(tail_bytes or LOG_TAIL_DEFAULT_BYTES), LOG_TAIL_MAX_BYTES))
+            start = max(0, size - tail)
+            with path.open("rb") as fh:
+                fh.seek(start)
+                raw = fh.read(size - start)
+            if start > 0:
+                first_nl = raw.find(b"\n")
+                if first_nl != -1:
+                    raw = raw[first_nl + 1:]
+                    start += first_nl + 1
+                else:
+                    raw = b""
+                    start = size
+            reset = True
+            new_offset = start + len(raw)
+        else:
+            start = max(0, offset)
+            with path.open("rb") as fh:
+                fh.seek(start)
+                raw = fh.read(min(size - start, LOG_CHUNK_MAX_BYTES))
+            last_nl = raw.rfind(b"\n")
+            if last_nl == -1:
+                raw = b""
+            else:
+                raw = raw[:last_nl + 1]
+            new_offset = start + len(raw)
+            has_more = bool(raw) and new_offset < size and (new_offset - start) >= LOG_CHUNK_MAX_BYTES
+    except OSError:
+        return {"ok": False, "error": "log unavailable"}
+
+    return {
+        "ok": True,
+        "name": path.name,
+        "size": size,
+        "mtime": stat.st_mtime,
+        "offset": new_offset,
+        "data": raw.decode("utf-8", errors="replace"),
+        "reset": reset,
+        "has_more": has_more,
+        "missing": False,
+    }
+
+
+def read_log_stream_query(query: str) -> Dict[str, Any]:
+    """Parse ``/api/logs`` query parameters and return a log chunk payload."""
+    qs = parse_qs(query or "", keep_blank_values=True)
+
+    def _first(key: str) -> Optional[str]:
+        values = qs.get(key)
+        return values[0] if values else None
+
+    try:
+        offset = int(_first("offset") or "0")
+    except (TypeError, ValueError):
+        offset = 0
+    try:
+        tail = int(_first("tail") or "0")
+    except (TypeError, ValueError):
+        tail = 0
+    tail = max(0, min(tail, LOG_TAIL_MAX_BYTES))
+    if offset < 0:
+        tail = max(tail, LOG_TAIL_DEFAULT_BYTES)
+        offset = 0
+    return read_log_stream(offset=offset, tail_bytes=tail, expected_name=_first("name"))
 
 
 def build_state_snapshot(st, bm, *, is_local_request=True, lan_pin=None):
@@ -805,6 +937,20 @@ class ModernWebGUI:
                             return
                         snapshot = gui._snapshot(self._is_local_client())
                     self._send_json(snapshot)
+                    return
+
+                if parsed_path == "/api/logs":
+                    # Logs can contain local paths/account hints: desktop loopback only.
+                    if not self._is_local_client():
+                        self._send_json({"ok": False, "error": "logs are local only"},
+                                        HTTPStatus.FORBIDDEN)
+                        return
+                    try:
+                        payload = read_log_stream_query(urlparse(self.path).query)
+                    except Exception as exc:  # pylint: disable=broad-except
+                        LOGGER.error("Log stream endpoint failed: %s", exc)
+                        payload = {"ok": False, "error": "log unavailable"}
+                    self._send_json(payload)
                     return
 
                 if parsed_path in ("/api/diagnose", "/api/diagnose/screenshot"):

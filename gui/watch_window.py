@@ -48,6 +48,7 @@ class WatchWindow:
         self._Image = None
         self._ImageTk = None
         self._photo = None
+        self._tk_icon = None
         self._label_size = (0, 0)
 
         self._active = threading.Event()
@@ -73,6 +74,13 @@ class WatchWindow:
         self._root = root
         root.title(WATCH_TITLE)
         root.configure(bg="#0b0e14")
+        try:
+            from common import utils
+            icon_path = utils.sub_file(utils.Folder.RES, "icon.png")
+            self._tk_icon = tk.PhotoImage(file=icon_path)
+            root.iconphoto(True, self._tk_icon)
+        except Exception:  # pylint: disable=broad-except
+            self._tk_icon = None
         root.minsize(320, 200)
         try:
             root.attributes("-topmost", True)
@@ -178,6 +186,7 @@ class WatchWindow:
         self._label = None
         self._status_var = None
         self._photo = None
+        self._tk_icon = None
 
     # ---------------------------------------------------------------- capture
     def _capture_loop(self) -> None:

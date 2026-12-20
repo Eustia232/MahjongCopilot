@@ -7,6 +7,8 @@
 <meta name="apple-mobile-web-app-capable" content="yes" />
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
 <link rel="manifest" href="manifest.json" />
+<link rel="icon" type="image/png" sizes="512x512" href="icon.png" />
+<link rel="apple-touch-icon" href="icon-192.png" />
 <title>MahjongCopilot</title>
 <style>
   /* =========================================================================
@@ -714,6 +716,82 @@
     border-radius: 16px; display: flex; flex-direction: column; gap: 12px;
   }
 
+  /* ── 本机实时日志抽屉（侧边栏按钮打开，只读） ─────────────────────── */
+  .log-backdrop {
+    position: fixed; inset: 0; z-index: 870;
+    background: rgba(4, 7, 12, 0.52); backdrop-filter: blur(2px);
+    opacity: 0; pointer-events: none; transition: opacity .2s ease;
+  }
+  .log-backdrop.open { opacity: 1; pointer-events: auto; }
+  .log-drawer {
+    position: fixed; top: 0; right: 0; bottom: 0; z-index: 880;
+    width: min(760px, calc(100vw - 72px));
+    display: flex; flex-direction: column;
+    background: var(--modal-bg); border-left: 1px solid var(--border-strong);
+    box-shadow: -24px 0 64px rgba(0, 0, 0, .48);
+    transform: translateX(104%); transition: transform .24s cubic-bezier(.22, .8, .3, 1);
+    visibility: hidden;
+  }
+  .log-drawer.open { transform: translateX(0); visibility: visible; }
+  .log-head {
+    display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
+    padding: 13px 16px; border-bottom: 1px solid var(--border); background: var(--surface);
+  }
+  .log-heading { display: flex; align-items: center; gap: 10px; min-width: 0; }
+  .log-live-dot {
+    width: 9px; height: 9px; border-radius: 50%; flex: none;
+    background: var(--muted); transition: background .15s ease;
+  }
+  .log-live-dot.live { background: var(--accent); box-shadow: 0 0 0 4px var(--accent-soft); animation: logPulse 1.8s ease-in-out infinite; }
+  .log-live-dot.paused { background: var(--warn); box-shadow: 0 0 0 4px var(--warn-soft); }
+  .log-live-dot.error { background: var(--danger); box-shadow: 0 0 0 4px var(--danger-soft); }
+  @keyframes logPulse {
+    0%, 100% { box-shadow: 0 0 0 3px var(--accent-soft); }
+    50% { box-shadow: 0 0 0 6px transparent; }
+  }
+  .log-title { font-size: 14px; font-weight: 750; letter-spacing: .2px; }
+  .log-meta { font-size: 10px; color: var(--muted); margin-top: 2px; max-width: 370px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .log-tools { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+  .log-tool-btn {
+    border: 1px solid var(--border); background: var(--surface-2); color: var(--muted);
+    padding: 5px 9px; border-radius: 8px; font-size: 11px; font-weight: 600;
+    cursor: pointer; transition: all .14s ease; white-space: nowrap;
+  }
+  .log-tool-btn:hover { color: var(--text); border-color: var(--border-strong); }
+  .log-tool-btn.active { color: var(--accent); border-color: var(--accent-border); background: var(--accent-soft); }
+  .log-tool-btn.icon { width: 28px; padding: 5px 0; text-align: center; }
+  .log-subbar {
+    display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+    padding: 6px 16px; border-bottom: 1px solid var(--border);
+    background: var(--surface-2); color: var(--muted); font-size: 10.5px;
+  }
+  .log-subbar #log-status { color: var(--text); font-weight: 600; }
+  .log-hint { font-size: 9.5px; opacity: .75; }
+  .log-view {
+    flex: 1; min-height: 0; overflow: auto; padding: 10px 0 28px;
+    background: #070a11; color: #cbd5e1;
+    font-family: var(--font-mono); font-size: 11.5px; line-height: 1.58;
+    cursor: text; scroll-behavior: auto;
+  }
+  .log-view:focus { outline: none; box-shadow: inset 0 0 0 1px var(--accent-border); }
+  .log-line {
+    padding: 1px 16px 1px 14px; border-left: 2px solid transparent;
+    white-space: pre-wrap; overflow-wrap: anywhere; word-break: break-word;
+  }
+  .log-line.info { color: #cbd5e1; }
+  .log-line.warn { color: #fcd34d; border-left-color: rgba(245, 158, 11, .65); background: rgba(245, 158, 11, .055); }
+  .log-line.err { color: #fda4af; border-left-color: rgba(244, 63, 94, .8); background: rgba(244, 63, 94, .075); }
+  .log-line.debug { color: #64748b; }
+  .log-line.sched { color: #7dd3fc; border-left-color: rgba(56, 189, 248, .55); background: rgba(56, 189, 248, .045); }
+  .log-empty { padding: 34px 18px; text-align: center; color: #64748b; font-family: var(--font-sans); font-size: 12px; }
+  .log-view::-webkit-scrollbar { width: 10px; height: 10px; }
+  .log-view::-webkit-scrollbar-thumb { background: rgba(148, 163, 184, .26); border-radius: 8px; border: 2px solid #070a11; }
+  .log-view::-webkit-scrollbar-thumb:hover { background: rgba(148, 163, 184, .42); }
+  @media (max-width: 768px) {
+    .log-drawer { width: 100vw; border-left: none; }
+    .log-hint { display: none; }
+  }
+
   .toast {
     position: fixed; right: 18px; bottom: calc(18px + var(--safe-b)); z-index: 999;
     padding: 8px 14px; border-radius: 9px; font-size: 12px; font-weight: 600;
@@ -748,7 +826,7 @@
     <div class="rail-logo">雀</div>
     <button class="rail-btn active" onclick="window.scrollTo({top:0,behavior:'smooth'})" data-tip="战术主屏" title="战术主屏">◈</button>
     <button class="rail-btn" onclick="openSettingsModal()" data-tip="完整设置" title="完整设置">⚙</button>
-    <button class="rail-btn" onclick="sendAction('open_log_folder')" data-tip="打开日志目录" title="日志目录">📁</button>
+    <button class="rail-btn" id="rail-log" onclick="toggleLogDrawer()" data-tip="实时日志" title="实时日志" aria-controls="log-drawer" aria-expanded="false">▤</button>
     <div class="rail-spacer"></div>
     <button class="rail-btn danger" onclick="confirmExit()" data-tip="退出程序" title="退出">⏻</button>
   </nav>
@@ -893,6 +971,33 @@
     </main>
   </div>
 </div>
+
+<!-- 本机实时日志抽屉（只读） -->
+<div id="log-backdrop" class="log-backdrop" onclick="closeLogDrawer()"></div>
+<aside id="log-drawer" class="log-drawer" aria-hidden="true" aria-label="实时运行日志">
+  <div class="log-head">
+    <div class="log-heading">
+      <span id="log-live-dot" class="log-live-dot"></span>
+      <div>
+        <div class="log-title">运行日志</div>
+        <div id="log-meta" class="log-meta mono">尚未连接</div>
+      </div>
+    </div>
+    <div class="log-tools">
+      <button type="button" id="log-pause-btn" class="log-tool-btn" onclick="toggleLogPause()">⏸ 暂停</button>
+      <button type="button" class="log-tool-btn" onclick="clearLogView()">清屏</button>
+      <button type="button" id="log-follow-btn" class="log-tool-btn active" onclick="toggleLogFollow()">⇣ 自动滚动</button>
+      <button type="button" class="log-tool-btn icon" onclick="closeLogDrawer()" title="关闭日志" aria-label="关闭日志">✕</button>
+    </div>
+  </div>
+  <div class="log-subbar">
+    <span id="log-status">等待打开…</span>
+    <span class="log-hint mono">仅本机 · 只读当前进程日志 · 最新在底部</span>
+  </div>
+  <div id="log-view" class="log-view mono" tabindex="0" role="log" aria-live="off">
+    <div class="log-empty">正在载入实时日志…</div>
+  </div>
+</aside>
 
 <!-- 完整 4-Tab 设置弹窗 -->
 <div id="settings-modal" class="modal-backdrop" onclick="if(event.target===this) closeSettingsModal()">
@@ -1837,6 +1942,203 @@ async function saveFullSettings() {
   }
 }
 
+// ── 本机实时日志抽屉（只读增量跟随） ─────────────────────────────────────
+const LOG_MAX_LINES = 1400;
+const LOG_POLL_MS = 700;
+const LOG_TAIL_DEFAULT = 131072;
+let logDrawerOpen = false;
+let logPaused = false;
+let logFollow = true;
+let logOffset = 0;
+let logName = '';
+let logInited = false;
+let logTimer = null;
+let logFetching = false;
+let logGeneration = 0;
+
+function logBytesText(n) {
+  const v = Number(n) || 0;
+  if (v >= 1048576) return (v / 1048576).toFixed(2) + ' MB';
+  if (v >= 1024) return (v / 1024).toFixed(1) + ' KB';
+  return v + ' B';
+}
+function logLineClass(line) {
+  if (/\b(ERROR|CRITICAL|FATAL)\b|Traceback|Exception|失败|错误/.test(line)) return 'err';
+  if (/\bWARNING\b|\bWARN\b/.test(line)) return 'warn';
+  if (/\bDEBUG\b/.test(line)) return 'debug';
+  if (line.includes('[scheduler]') || line.includes('[Web UI action failed')) return 'sched';
+  return 'info';
+}
+function resetLogView(message) {
+  const v = document.getElementById('log-view');
+  if (!v) return;
+  v.innerHTML = `<div class="log-empty">${escHtml(message || '')}</div>`;
+  v.scrollTop = 0;
+}
+function appendLogText(text) {
+  const v = document.getElementById('log-view');
+  if (!v || !text) return;
+  const lines = text.split(/\r?\n/);
+  if (lines.length && lines[lines.length - 1] === '') lines.pop();
+  const frag = document.createDocumentFragment();
+  lines.forEach(line => {
+    const d = document.createElement('div');
+    d.className = 'log-line ' + logLineClass(line);
+    d.textContent = line;
+    frag.appendChild(d);
+  });
+  const ph = v.querySelector('.log-empty');
+  if (ph) ph.remove();
+  v.appendChild(frag);
+  while (v.childElementCount > LOG_MAX_LINES) v.firstElementChild.remove();
+  if (logFollow) v.scrollTop = v.scrollHeight;
+}
+function setLogDot(kind, statusText) {
+  const dot = document.getElementById('log-live-dot');
+  if (dot) dot.className = 'log-live-dot' + (kind ? ' ' + kind : '');
+  const st = document.getElementById('log-status');
+  if (st && statusText !== undefined) st.textContent = statusText;
+}
+function updateLogButtons() {
+  const pb = document.getElementById('log-pause-btn');
+  if (pb) {
+    pb.textContent = logPaused ? '▶ 继续' : '⏸ 暂停';
+    pb.classList.toggle('active', logPaused);
+  }
+  const fb = document.getElementById('log-follow-btn');
+  if (fb) {
+    fb.classList.toggle('active', logFollow);
+    fb.textContent = logFollow ? '⇣ 跟随中' : '⇣ 自动滚动';
+  }
+}
+function updateLogMeta(data) {
+  const meta = document.getElementById('log-meta');
+  if (!meta || !data) return;
+  if (data.name) {
+    meta.textContent = `${data.name} · ${logBytesText(data.size)}`;
+    meta.title = `${data.name} · 总大小 ${logBytesText(data.size)}`;
+  } else if (data.missing) {
+    meta.textContent = '未找到当前进程日志文件';
+    meta.title = meta.textContent;
+  }
+}
+async function pollLogs(gen) {
+  if (!logDrawerOpen || logPaused || gen !== logGeneration) return;
+  if (logFetching) return;
+  logFetching = true;
+  let lastData = null;
+  try {
+    let guard = 0;
+    let more = true;
+    while (more && guard < 8 && logDrawerOpen && !logPaused && gen === logGeneration) {
+      guard += 1;
+      const query = logInited
+        ? `offset=${logOffset}&name=${encodeURIComponent(logName)}`
+        : `tail=${LOG_TAIL_DEFAULT}`;
+      const data = await window.MJCBridge.getLogs(query);
+      if (gen !== logGeneration) return;
+      if (!data || !data.ok) throw new Error((data && data.error) || '日志接口不可用');
+      lastData = data;
+      if (data.reset) {
+        resetLogView(data.missing ? '当前没有可读取的日志文件' : '正在载入实时日志…');
+      }
+      if (data.data) appendLogText(data.data);
+      logOffset = Number(data.offset) || 0;
+      logName = data.name || logName || '';
+      logInited = true;
+      more = !!data.has_more;
+    }
+    if (gen !== logGeneration) return;
+    updateLogMeta(lastData);
+    if (lastData && lastData.missing && !document.querySelector('#log-view .log-line')) {
+      resetLogView('当前没有可读取的日志文件，等待程序产生日志…');
+    }
+    setLogDot(logPaused ? 'paused' : 'live', logPaused ? '已暂停' : '实时跟踪中');
+  } catch (err) {
+    if (gen !== logGeneration) return;
+    setLogDot('error', '读取失败');
+    const st = document.getElementById('log-status');
+    if (st) st.textContent = '读取失败: ' + String(err && err.message ? err.message : err);
+  } finally {
+    if (gen === logGeneration) {
+      logFetching = false;
+      if (logDrawerOpen && gen === logGeneration && !logPaused) {
+        if (logTimer) clearTimeout(logTimer);
+        logTimer = setTimeout(() => pollLogs(gen), LOG_POLL_MS);
+      }
+    }
+  }
+}
+function openLogDrawer() {
+  if (logDrawerOpen) return;
+  logDrawerOpen = true;
+  document.getElementById('log-drawer').classList.add('open');
+  document.getElementById('log-drawer').setAttribute('aria-hidden', 'false');
+  document.getElementById('log-backdrop').classList.add('open');
+  const railBtn = document.getElementById('rail-log');
+  if (railBtn) { railBtn.classList.add('active'); railBtn.setAttribute('aria-expanded', 'true'); }
+  logPaused = false;
+  logFollow = true;
+  logGeneration += 1;
+  const gen = logGeneration;
+  logOffset = 0; logName = ''; logInited = false; logFetching = false;
+  if (logTimer) { clearTimeout(logTimer); logTimer = null; }
+  resetLogView('正在载入实时日志…');
+  document.getElementById('log-meta').textContent = '正在连接当前日志…';
+  setLogDot('live', '实时跟踪中');
+  updateLogButtons();
+  pollLogs(gen);
+}
+function closeLogDrawer() {
+  if (!logDrawerOpen) return;
+  logDrawerOpen = false;
+  logGeneration += 1;
+  if (logTimer) { clearTimeout(logTimer); logTimer = null; }
+  document.getElementById('log-drawer').classList.remove('open');
+  document.getElementById('log-drawer').setAttribute('aria-hidden', 'true');
+  document.getElementById('log-backdrop').classList.remove('open');
+  const railBtn = document.getElementById('rail-log');
+  if (railBtn) { railBtn.classList.remove('active'); railBtn.setAttribute('aria-expanded', 'false'); }
+  setLogDot('', '已关闭');
+}
+function toggleLogDrawer() { if (logDrawerOpen) closeLogDrawer(); else openLogDrawer(); }
+function toggleLogPause() {
+  if (!logDrawerOpen) return;
+  logPaused = !logPaused;
+  if (logTimer) { clearTimeout(logTimer); logTimer = null; }
+  if (logPaused) {
+    setLogDot('paused', '已暂停跟踪（日志仍由程序写入，继续后补上）');
+  } else {
+    setLogDot('live', '实时跟踪中');
+    const gen = logGeneration;
+    if (!logFetching) pollLogs(gen);
+  }
+  updateLogButtons();
+}
+function clearLogView() {
+  if (!logDrawerOpen) return;
+  resetLogView(logPaused ? '已清屏 · 当前已暂停，继续后显示新日志' : '已清屏 · 等待新日志…');
+}
+function toggleLogFollow() {
+  logFollow = !logFollow;
+  if (logFollow) {
+    const v = document.getElementById('log-view');
+    if (v) v.scrollTop = v.scrollHeight;
+  }
+  updateLogButtons();
+}
+function onLogViewScroll() {
+  if (!logDrawerOpen) return;
+  const v = document.getElementById('log-view');
+  if (!v) return;
+  const atBottom = (v.scrollHeight - v.scrollTop - v.clientHeight) <= 28;
+  if (atBottom && !logFollow) { logFollow = true; updateLogButtons(); }
+  else if (!atBottom && logFollow && v.scrollHeight - v.clientHeight > 48) {
+    logFollow = false;
+    updateLogButtons();
+  }
+}
+
 function confirmExit() {
   if (confirm('确定退出 MahjongCopilot？')) {
     sendAction('shutdown').then(() => window.close());
@@ -2122,6 +2424,11 @@ async function poll() {
   setTimeout(poll, UI_CONFIG.pollIntervalMs);
 }
 bindSchedPlansUi();
+const logViewInit = document.getElementById('log-view');
+if (logViewInit) logViewInit.addEventListener('scroll', onLogViewScroll, { passive: true });
+document.addEventListener('keydown', ev => {
+  if (ev.key === 'Escape' && logDrawerOpen) closeLogDrawer();
+});
 poll();
 </script>
 </body>
