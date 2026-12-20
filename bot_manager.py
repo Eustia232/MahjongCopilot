@@ -47,6 +47,16 @@ class BotManager:
         # AKASHA v3 4P 独立旁路读牌雷达（缺失权重时静默降级，不阻塞启动）
         self.belief_sidecar = BeliefNetSidecar()
         self.pending_browser_shutdown:bool = False    # scheduler requested shutdown after current game
+        self._quick_stop_lock = threading.RLock()
+        self._quick_stop_active:bool = False
+        self._quick_stop_triggered:bool = False
+        self._quick_stop_reason:str = ""
+        self._quick_stop_mode_runtime:str = "off"
+        self._quick_stop_target:int = 0
+        self._quick_stop_finish_game:bool = True
+        self._quick_stop_games_done:int = 0
+        self._quick_stop_started_mono:float | None = None
+        self._quick_stop_deadline_mono:float | None = None
         self.scheduler:SchedulerService = SchedulerService(self, setting)
 
         self._thread:threading.Thread = None
@@ -154,6 +164,130 @@ class BotManager:
             ms_url, proxy, self.st.browser_width, self.st.browser_height, self.st.enable_chrome_ext,
             headless=bool(getattr(self.st, "headless_mode", False)),
         )
+        self._arm_quick_stop("browser_start")
+
+    def _clear_quick_stop_runtime(self):
+        with self._quick_stop_lock:
+            self._quick_stop_active = False
+            self._quick_stop_triggered = False
+            self._quick_stop_reason = ""
+            self._quick_stop_mode_runtime = "off"
+            self._quick_stop_target = 0
+            self._quick_stop_games_done = 0
+            self._quick_stop_started_mono = None
+            self._quick_stop_deadline_mono = None
+
+    def _arm_quick_stop(self, reason: str = "browser_start"):
+        """Arm configured quick limit from this instant (fresh counters)."""
+        mode = str(getattr(self.st, "quick_stop_mode", "off") or "off")
+        if mode not in ("games", "minutes"):
+            self._clear_quick_stop_runtime()
+            return
+        now = time.monotonic()
+        with self._quick_stop_lock:
+            self._quick_stop_active = True
+            self._quick_stop_triggered = False
+            self._quick_stop_reason = ""
+            self._quick_stop_mode_runtime = mode
+            self._quick_stop_finish_game = bool(getattr(self.st, "quick_stop_finish_game", True))
+            self._quick_stop_started_mono = now
+            self._quick_stop_games_done = 0
+            if mode == "games":
+                self._quick_stop_target = int(getattr(self.st, "quick_stop_games", 3))
+                self._quick_stop_deadline_mono = None
+                LOGGER.info("Quick stop armed: %d completed game(s) (reason=%s)", self._quick_stop_target, reason)
+            else:
+                minutes = int(getattr(self.st, "quick_stop_minutes", 120))
+                self._quick_stop_target = minutes
+                self._quick_stop_deadline_mono = now + minutes * 60.0
+                LOGGER.info("Quick stop armed: %d minute(s), finish_current_game=%s (reason=%s)",
+                            minutes, self._quick_stop_finish_game, reason)
+
+    def configure_quick_stop(self):
+        """Re-arm a running session or clear runtime when browser is stopped."""
+        if self.browser.is_running():
+            self._arm_quick_stop("settings_updated")
+        else:
+            self._clear_quick_stop_runtime()
+
+    def get_quick_stop_status(self) -> dict:
+        """Snapshot for the topbar progress label (never raises)."""
+        with self._quick_stop_lock:
+            remaining = None
+            if self._quick_stop_active and self._quick_stop_mode_runtime == "minutes" and self._quick_stop_deadline_mono is not None:
+                remaining = max(0.0, self._quick_stop_deadline_mono - time.monotonic())
+            return {
+                "active": bool(self._quick_stop_active),
+                "triggered": bool(self._quick_stop_triggered),
+                "mode": self._quick_stop_mode_runtime,
+                "target": int(self._quick_stop_target),
+                "games_done": int(self._quick_stop_games_done),
+                "finish_game": bool(self._quick_stop_finish_game),
+                "remaining_seconds": None if remaining is None else round(remaining, 1),
+                "reason": self._quick_stop_reason,
+            }
+
+    def _note_quick_game_finished(self):
+        """Count a completed game; request shutdown at the games target."""
+        trigger = False
+        done = 0
+        target = 0
+        with self._quick_stop_lock:
+            if not self._quick_stop_active or self._quick_stop_triggered:
+                return
+            if self._quick_stop_mode_runtime != "games":
+                return
+            self._quick_stop_games_done += 1
+            done = self._quick_stop_games_done
+            target = self._quick_stop_target
+            if self._quick_stop_games_done >= target:
+                self._quick_stop_triggered = True
+                self._quick_stop_reason = "games_reached"
+                self.pending_browser_shutdown = True
+                trigger = True
+        if trigger:
+            LOGGER.info("Quick stop: completed %d/%d game(s); closing browser after this game", done, target)
+
+    def _check_quick_stop(self):
+        """Check wall-clock limit from BotThread loop."""
+        wait_game = False
+        immediate = False
+        with self._quick_stop_lock:
+            if not self._quick_stop_active or self._quick_stop_triggered:
+                return
+            if self._quick_stop_mode_runtime != "minutes" or self._quick_stop_deadline_mono is None:
+                return
+            if time.monotonic() < self._quick_stop_deadline_mono:
+                return
+            in_game = bool(self.is_in_game())
+            if self._quick_stop_finish_game and in_game:
+                self._quick_stop_triggered = True
+                self._quick_stop_reason = "time_reached_wait_game"
+                self.pending_browser_shutdown = True
+                wait_game = True
+            else:
+                self._quick_stop_triggered = True
+                self._quick_stop_reason = "time_reached"
+                immediate = True
+        if wait_game:
+            LOGGER.info("Quick stop: time limit reached while in game; will close after current game")
+            return
+        if not immediate:
+            return
+        LOGGER.info("Quick stop: time limit reached; closing browser now")
+        self.pending_browser_shutdown = False
+        try:
+            self.disable_automation()
+            self.st.save_json()
+        except Exception as exc:  # pylint: disable=broad-except
+            LOGGER.debug("Quick stop disable_automation failed: %s", exc)
+        try:
+            if self.browser.is_running():
+                self.browser.stop(True)
+        except Exception as exc:  # pylint: disable=broad-except
+            LOGGER.error("Quick stop browser.stop failed: %s", exc)
+        with self._quick_stop_lock:
+            self._quick_stop_active = False
     
     def request_browser_shutdown(self):
         """Request browser shutdown; if in game, wait until the current game ends."""
@@ -163,6 +297,7 @@ class BotManager:
             self.pending_browser_shutdown = False
             if self.browser.is_running():
                 self.browser.stop(True)
+            self._clear_quick_stop_runtime()
 
     def cancel_browser_shutdown(self):
         """Cancel a previously requested deferred browser shutdown."""
@@ -173,6 +308,7 @@ class BotManager:
         self.pending_browser_shutdown = False
         if self.browser.is_running():
             self.browser.stop(True)
+        self._clear_quick_stop_runtime()
 
     def is_browser_zoom_off(self):
         """ check browser zoom level, return true if zoomlevel is not 1"""
@@ -374,6 +510,10 @@ class BotManager:
         
         if not self.game_exception:     # skip on game error
             self.automation.decide_lobby_action()
+        try:
+            self._check_quick_stop()
+        except Exception as exc:  # pylint: disable=broad-except
+            LOGGER.debug("Quick stop tick failed: %s", exc)
             
         
     def _process_msg(self, msg:mitm.WSMessage):
@@ -508,6 +648,10 @@ class BotManager:
             self.scheduler.note_game_finished()
         except Exception as e:  # pylint: disable=broad-except
             LOGGER.debug("Scheduler note_game_finished failed: %s", e)
+        try:
+            self._note_quick_game_finished()
+        except Exception as e:  # pylint: disable=broad-except
+            LOGGER.debug("Quick stop note_game_finished failed: %s", e)
         if self.pending_browser_shutdown:
             LOGGER.info("Shutting down browser after game end.")
             self.pending_browser_shutdown = False
@@ -517,6 +661,8 @@ class BotManager:
                 LOGGER.debug("disable_automation after game end failed: %s", e)
             if self.browser.is_running():
                 self.browser.stop(True)
+            with self._quick_stop_lock:
+                self._quick_stop_active = False
             
     
     def _update_overlay_conditions_met(self) -> bool:

@@ -36,6 +36,7 @@ from common.settings import (
     Settings,
     local_model_files,
     model_category,
+    QUICK_STOP_MODES,
     UI_COLOR_MODE_WHITELIST,
     UI_THEME_WHITELIST,
 )
@@ -534,6 +535,10 @@ def _snapshot(
             "mitm_running": bool(bm.mitm_server.is_running()),
             "client_type": client_name,
             "error": err_str,
+            "quick_stop": (
+                bm.get_quick_stop_status()
+                if hasattr(bm, "get_quick_stop_status") else {}
+            ),
         },
         "settings": {
             "auto_launch_browser": bool(st.auto_launch_browser),
@@ -566,6 +571,10 @@ def _snapshot(
             "auto_dahai_drag": bool(st.auto_dahai_drag),
             "ai_randomize_enabled": bool(getattr(st, "ai_randomize_enabled", True)),
             "ai_randomize_level": int(getattr(st, "ai_randomize_level", 2)),
+            "quick_stop_mode": str(getattr(st, "quick_stop_mode", "off")),
+            "quick_stop_games": int(getattr(st, "quick_stop_games", 3)),
+            "quick_stop_minutes": int(getattr(st, "quick_stop_minutes", 120)),
+            "quick_stop_finish_game": bool(getattr(st, "quick_stop_finish_game", True)),
             "auto_reply_emoji_rate": float(st.auto_reply_emoji_rate),
             "delay_random_lower": float(st.delay_random_lower),
             "delay_random_upper": float(st.delay_random_upper),
@@ -635,14 +644,16 @@ def _snapshot(
 BOOL_FIELDS = set("""auto_launch_browser enable_chrome_ext enable_proxinject ui_show_tooltips
 enable_belief_radar enable_belief_overlay overlay_follow_theme enable_lan_companion auto_idle_move
 auto_random_move auto_dahai_drag clear_mjapi_secret clear_akagi_ot_apikey schedule_enabled
-headless_mode watch_window watch_embedded ai_randomize_enabled""".split())
+headless_mode watch_window watch_embedded ai_randomize_enabled quick_stop_finish_game""".split())
 INT_RANGES = {"browser_width": (320, 7680), "browser_height": (240, 4320), "mitm_port": (1000, 65535),
-              "ai_randomize_level": (1, 5), "auto_join_level": (0, 4)}
+              "ai_randomize_level": (1, 5), "auto_join_level": (0, 4),
+              "quick_stop_games": (1, 999), "quick_stop_minutes": (1, 1440)}
 FLOAT_RANGES = {"auto_reply_emoji_rate": (0, 1), "delay_random_lower": (0, math.inf),
                 "delay_random_upper": (0, math.inf),
                 }
 ENUM_FIELDS = {"ui_theme": UI_THEME_WHITELIST, "ui_color_mode": UI_COLOR_MODE_WHITELIST,
-               "model_type": MODEL_TYPE_STRINGS, "language": LAN_OPTIONS, "auto_join_mode": GAME_MODES}
+               "model_type": MODEL_TYPE_STRINGS, "language": LAN_OPTIONS, "auto_join_mode": GAME_MODES,
+               "quick_stop_mode": QUICK_STOP_MODES}
 BOT_FIELDS = set("""model_type model_file model_file_3p akagi_ot_url akagi_ot_apikey mjapi_url
 mjapi_user mjapi_secret mjapi_model_select""".split())
 
@@ -1088,13 +1099,15 @@ class ModernWebGUI:
                             return
                         if not self._is_local_client() and action in (
                             "shutdown", "open_log_folder", "save_settings", "start_browser",
-                            "select_model", "toggle_lan_companion", "watch_fullscreen",
+                            "stop_browser", "select_model", "toggle_lan_companion", "watch_fullscreen",
                         ):
                             self._send_json({"ok": False, "error": "local action required"}, HTTPStatus.FORBIDDEN)
                             return
                         if action == "start_browser":
                             if not bm.browser.is_running() and bm.get_game_client_type() != GameClientType.PROXY:
                                 bm.start_browser()
+                        elif action == "stop_browser":
+                            bm.force_shutdown_browser()
                         elif action == "toggle_overlay":
                             if bool(req.get("value")):
                                 bm.enable_overlay()
@@ -1156,6 +1169,10 @@ class ModernWebGUI:
                             reload_bot = bool(BOT_FIELDS.intersection(pending))
                             if reload_bot:
                                 bm.set_bot_update()
+                            if {"quick_stop_mode", "quick_stop_games",
+                                "quick_stop_minutes", "quick_stop_finish_game"}.intersection(pending):
+                                if hasattr(bm, "configure_quick_stop"):
+                                    bm.configure_quick_stop()
                             self._send_json({
                                 "ok": True,
                                 "need_restart_mitm": bool({"mitm_port", "upstream_proxy", "enable_proxinject",

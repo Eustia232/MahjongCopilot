@@ -18,7 +18,7 @@ from io import BytesIO
 from typing import Any, Callable, Optional
 
 WATCH_TITLE = "MahjongCopilot · 只读旁观"
-WATCH_INTERVAL_S = 0.22
+WATCH_INTERVAL_S = 0.5
 
 
 class WatchHub:

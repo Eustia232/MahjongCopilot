@@ -394,6 +394,30 @@
   .btn-primary:disabled { opacity: 0.42; cursor: not-allowed; }
   .btn-ghost { background: var(--surface-2); color: var(--text); border: 1px solid var(--border); }
   .btn-ghost:hover { border-color: var(--border-strong); }
+  .btn-browser-stop {
+    background: var(--danger-soft); color: var(--danger);
+    border: 1px solid rgba(244, 63, 94, .38);
+  }
+  .btn-browser-stop:hover:not(:disabled) { filter: brightness(1.12); }
+  .quick-stop {
+    display: inline-flex; align-items: center; gap: 5px;
+    padding: 3px 6px; border-radius: 9px;
+    background: var(--surface-2); border: 1px solid var(--border);
+    color: var(--muted); font-size: 11px; white-space: nowrap;
+  }
+  .quick-stop select, .quick-stop input[type="number"] {
+    width: auto; padding: 3px 5px; border-radius: 6px; font-size: 11px;
+    background: var(--input-bg); border: 1px solid var(--border); color: var(--text);
+  }
+  .quick-stop select { max-width: 78px; }
+  .quick-stop input[type="number"] { width: 54px; text-align: right; }
+  .quick-stop .qs-check { display: inline-flex; align-items: center; gap: 3px; cursor: pointer; }
+  .quick-stop .qs-check input { width: auto; height: auto; margin: 0; accent-color: var(--accent); }
+  .quick-stop .qs-progress { color: var(--accent); font-size: 10px; }
+  .quick-stop .qs-off { display: none !important; }
+  .quick-stop.is-off { padding: 3px 5px; }
+  .quick-stop .qs-check label { cursor: pointer; }
+  .quick-stop .qs-check input { pointer-events: auto; }
   .btn-icon {
     width: 30px; height: 30px; padding: 0; justify-content: center;
     background: var(--surface-2); color: var(--muted);
@@ -979,7 +1003,22 @@
           <button class="seg-btn" data-mode-btn="auto" onclick="setColorMode('auto')">自动</button>
         </div>
         <button id="btn-tooltips" class="btn-icon" onclick="toggleTooltips()" data-tip="开关界面说明提示" title="说明提示">?</button>
-        <button id="btn-browser" class="btn btn-primary" onclick="sendAction('start_browser')">▶ 雀魂</button>
+        <div class="quick-stop is-off" id="quick-stop-box" title="从点击启动开始计时/计局；达到条件后自动关闭浏览器并关闭自动打牌">
+          <span>停</span>
+          <select id="qstop-mode" onchange="onQuickStopModeChange()" aria-label="自动停止条件">
+            <option value="off">不限</option>
+            <option value="games">打满局数</option>
+            <option value="minutes">时间到</option>
+          </select>
+          <input id="qstop-value" class="mono" type="number" min="1" max="999" step="1" value="3" onchange="saveQuickStop()" aria-label="停止条件数值" />
+          <span id="qstop-unit">局</span>
+          <label class="qs-check" id="qstop-finish-wrap" title="到点时如果还在对局，等这一局打完后关闭；不勾选则到点立即关闭">
+            <input id="qstop-finish" type="checkbox" onchange="saveQuickStop()" />
+            <span>打完本局</span>
+          </label>
+          <span id="qstop-progress" class="mono qs-progress"></span>
+        </div>
+        <button id="btn-browser" class="btn btn-primary" onclick="onBrowserButton()">▶ 雀魂</button>
       </div>
     </header>
 
@@ -1322,6 +1361,7 @@
             <div style="font-size:10px;color:var(--muted);line-height:1.5;padding-bottom:8px;">关闭后所有切牌严格保持模型首选；修改后每次出牌立即生效</div>
           </div>
         </div>
+      </div>
 
       <div id="tab-join" class="tab-pane">
         <div class="form-grid">
@@ -2300,6 +2340,8 @@ let watchStreamOn = false;
 let watchGeneration = 0;
 let watchTimer = null;
 let watchInFlight = false;
+let watchHasFrame = false;
+let watchFailures = 0;
 
 function watchPatchPhase(message) {
   const box = document.getElementById('watch-placeholder');
@@ -2311,6 +2353,8 @@ function watchPatchPhase(message) {
 function stopWatchStream() {
   watchStreamOn = false;
   watchGeneration++;
+  watchHasFrame = false;
+  watchFailures = 0;
   if (watchTimer !== null) {
     clearTimeout(watchTimer);
     watchTimer = null;
@@ -2321,8 +2365,15 @@ function startWatchStream() {
   if (watchStreamOn) return;
   watchStreamOn = true;
   const gen = ++watchGeneration;
+  watchHasFrame = false;
+  watchFailures = 0;
   watchPatchPhase('等待无头画面…');
   setPill('watch-pill', 'WAIT', 'warn');
+  const canvas = document.getElementById('watch-canvas');
+  if (canvas) {
+    const ctx = canvas.getContext('2d');
+    if (ctx) ctx.clearRect(0, 0, canvas.width, canvas.height);
+  }
   const meta = document.getElementById('watch-meta');
   if (meta) meta.textContent = '等待连接';
   watchPollFrame(gen);
@@ -2366,26 +2417,44 @@ async function watchPollFrame(gen) {
       ctx.clearRect(0, 0, w, h);
       ctx.drawImage(bitmap, 0, 0);
       bitmap.close();
+      watchHasFrame = true;
+      watchFailures = 0;
       document.getElementById('watch-placeholder').classList.add('hidden');
       setPill('watch-pill', 'LIVE', 'ok');
       const meta = document.getElementById('watch-meta');
       if (meta) meta.textContent = w + '×' + h + ' · 只读';
     } else if (res.status === 204) {
-      watchPatchPhase('等待无头画面…');
-      setPill('watch-pill', 'WAIT', 'warn');
+      if (!watchHasFrame) watchPatchPhase('等待无头画面…');
+      setPill('watch-pill', watchHasFrame ? 'LIVE' : 'WAIT', watchHasFrame ? 'ok' : 'warn');
       const meta = document.getElementById('watch-meta');
-      if (meta) meta.textContent = '已连接 · 等待首帧';
+      if (meta) meta.textContent = watchHasFrame ? '保留最后画面 · 等待新帧' : '已连接 · 等待首帧';
     } else if (res.status === 401 || res.status === 403) {
       watchPatchPhase('旁观看板需要本机访问或 PIN 配对');
       setPill('watch-pill', 'AUTH', 'err');
     } else {
-      watchPatchPhase('暂时无法获取旁观画面，正在重试…');
-      setPill('watch-pill', 'WAIT', 'warn');
+      watchFailures++;
+      if (!watchHasFrame) {
+        watchPatchPhase('暂时无法获取旁观画面，正在重试…');
+        setPill('watch-pill', 'WAIT', 'warn');
+      } else if (watchFailures >= 3) {
+        setPill('watch-pill', '重连', 'warn');
+        const meta = document.getElementById('watch-meta');
+        if (meta) meta.textContent = '连接波动 · 保留最后画面，正在重试';
+      }
     }
   } catch (_) {
     if (gen === watchGeneration && watchStreamOn) {
-      watchPatchPhase('旁观画面连接中断，正在重试…');
-      setPill('watch-pill', 'WAIT', 'warn');
+      watchFailures++;
+      // A single transient timeout is normal while Playwright is busy.
+      // Never cover the last good frame for brief hiccups.
+      if (!watchHasFrame) {
+        watchPatchPhase('旁观画面连接中断，正在重试…');
+        setPill('watch-pill', 'WAIT', 'warn');
+      } else if (watchFailures >= 3) {
+        setPill('watch-pill', '重连', 'warn');
+        const meta = document.getElementById('watch-meta');
+        if (meta) meta.textContent = '连接波动 · 保留最后画面，正在重试';
+      }
     }
   } finally {
     watchInFlight = false;
@@ -2656,6 +2725,119 @@ function renderSchedAgenda(sched) {
   }).join('');
 }
 
+// ── 顶栏：主动关闭浏览器 + 打 X 把 / X 分钟后停 ───────────────────────────
+let quickStopDraft = { games: 3, minutes: 120 };
+let lastQuickStopFingerprint = '';
+
+function syncQuickStopInputs() {
+  const modeEl = document.getElementById('qstop-mode');
+  const valueEl = document.getElementById('qstop-value');
+  const unitEl = document.getElementById('qstop-unit');
+  const finishWrap = document.getElementById('qstop-finish-wrap');
+  const box = document.getElementById('quick-stop-box');
+  if (!modeEl || !valueEl || !unitEl || !finishWrap || !box) return;
+  const mode = modeEl.value;
+  box.classList.toggle('is-off', mode === 'off');
+  valueEl.classList.toggle('qs-off', mode === 'off');
+  unitEl.classList.toggle('qs-off', mode === 'off');
+  finishWrap.classList.toggle('qs-off', mode !== 'minutes');
+  if (mode === 'games') {
+    valueEl.min = '1'; valueEl.max = '999'; valueEl.value = String(quickStopDraft.games);
+    unitEl.textContent = '局';
+  } else if (mode === 'minutes') {
+    valueEl.min = '1'; valueEl.max = '1440'; valueEl.value = String(quickStopDraft.minutes);
+    unitEl.textContent = '分钟';
+  }
+}
+
+function hydrateQuickStop(cfg) {
+  const mode = ['off', 'games', 'minutes'].includes(cfg.quick_stop_mode) ? cfg.quick_stop_mode : 'off';
+  const games = Number.isInteger(cfg.quick_stop_games) ? cfg.quick_stop_games : 3;
+  const minutes = Number.isInteger(cfg.quick_stop_minutes) ? cfg.quick_stop_minutes : 120;
+  const finish = cfg.quick_stop_finish_game !== false;
+  const fp = [mode, games, minutes, finish].join('|');
+  if (fp === lastQuickStopFingerprint) return;
+  lastQuickStopFingerprint = fp;
+  quickStopDraft = { games, minutes };
+  const modeEl = document.getElementById('qstop-mode');
+  const finishEl = document.getElementById('qstop-finish');
+  if (modeEl) modeEl.value = mode;
+  if (finishEl) finishEl.checked = finish;
+  syncQuickStopInputs();
+}
+
+function onQuickStopModeChange() {
+  syncQuickStopInputs();
+  saveQuickStop();
+}
+
+async function saveQuickStop() {
+  const modeEl = document.getElementById('qstop-mode');
+  const valueEl = document.getElementById('qstop-value');
+  const finishEl = document.getElementById('qstop-finish');
+  if (!modeEl || !valueEl || !finishEl) return;
+  const mode = modeEl.value;
+  if (mode === 'games') {
+    const raw = parseInt(valueEl.value, 10);
+    quickStopDraft.games = Math.max(1, Math.min(999, Number.isFinite(raw) ? raw : 3));
+  } else if (mode === 'minutes') {
+    const raw = parseInt(valueEl.value, 10);
+    quickStopDraft.minutes = Math.max(1, Math.min(1440, Number.isFinite(raw) ? raw : 120));
+  }
+  syncQuickStopInputs();
+  const res = await sendAction('save_settings', {
+    quick_stop_mode: mode,
+    quick_stop_games: quickStopDraft.games,
+    quick_stop_minutes: quickStopDraft.minutes,
+    quick_stop_finish_game: !!finishEl.checked,
+  });
+  if (res && res.ok) {
+    const running = !!(latestState && latestState.status && latestState.status.browser_running);
+    showToast(mode === 'off'
+      ? '已取消自动停止条件'
+      : (running ? '停止条件已更新，从现在重新计时 / 计局' : '停止条件已保存，下次启动生效'));
+  } else if (res) {
+    showToast(res.error || '停止条件保存失败', true);
+  }
+}
+
+function renderQuickStopRuntime(st) {
+  const q = st.quick_stop || {};
+  const el = document.getElementById('qstop-progress');
+  if (!el) return;
+  let text = '';
+  if (!st.browser_running) {
+    el.textContent = '';
+    return;
+  }
+  if (q.triggered) {
+    if (q.reason === 'time_reached_wait_game') text = '到点·本局后停';
+    else if (q.reason === 'games_reached') text = '已达局数';
+  } else if (q.active) {
+    if (q.mode === 'games') text = `${q.games_done || 0}/${q.target || 0}局`;
+    else if (q.mode === 'minutes' && q.remaining_seconds !== null && q.remaining_seconds !== undefined) {
+      const sec = Math.max(0, Math.ceil(Number(q.remaining_seconds)));
+      text = sec >= 60 ? `${Math.ceil(sec / 60)}分钟` : `${sec}秒`;
+      if (q.finish_game) text += '·本局后停';
+    }
+  }
+  el.textContent = text;
+}
+
+function onBrowserButton() {
+  const st = (latestState && latestState.status) || {};
+  if (st.browser_running && st.client_type === 'PLAYWRIGHT') {
+    if (st.in_game && !confirm('正在对局中，立即关闭浏览器会中断当前对局。确定关闭？')) return;
+    sendAction('stop_browser').then(res => {
+      if (res && res.ok) showToast(st.browser_headless ? '已关闭无头浏览器' : '已关闭浏览器');
+      else if (res) showToast(res.error || '关闭浏览器失败', true);
+    });
+    return;
+  }
+  if (st.client_type === 'PROXY') return;
+  sendAction('start_browser');
+}
+
 function renderState(data) {
   latestState = data;
   const st = data.status || {};
@@ -2689,8 +2871,16 @@ function renderState(data) {
   }
 
   const btnB = document.getElementById('btn-browser');
-  btnB.disabled = st.browser_running || st.client_type === 'PROXY';
-  btnB.textContent = st.browser_running ? (st.browser_headless ? '✓ 无头运行' : '✓ 运行中') : '▶ 雀魂';
+  const canStopBrowser = !!st.browser_running && st.client_type === 'PLAYWRIGHT';
+  btnB.disabled = st.client_type === 'PROXY';
+  btnB.classList.toggle('btn-browser-stop', canStopBrowser);
+  btnB.classList.toggle('btn-primary', !canStopBrowser);
+  btnB.textContent = canStopBrowser
+    ? (st.browser_headless ? '■ 关闭无头浏览器' : '■ 关闭浏览器')
+    : '▶ 雀魂';
+  btnB.title = canStopBrowser ? '立即关闭当前浏览器（不影响本应用与定时计划）' : '启动雀魂浏览器';
+  hydrateQuickStop(cfg);
+  renderQuickStopRuntime(st);
 
   const errEl = document.getElementById('err-banner');
   if (st.error) { errEl.style.display = 'block'; errEl.textContent = st.error; }

@@ -18,6 +18,7 @@ DEFAULT_SETTING_FILE = 'settings.json'
 # 契约白名单常量（集中定义，避免魔数/字符串散落）
 UI_THEME_WHITELIST: frozenset[str] = frozenset({"linear", "wa", "native"})
 UI_COLOR_MODE_WHITELIST: frozenset[str] = frozenset({"dark", "light", "auto"})
+QUICK_STOP_MODES: frozenset[str] = frozenset({"off", "games", "minutes"})
 
 DEFAULT_UI_THEME: str = "linear"
 DEFAULT_UI_COLOR_MODE: str = "dark"
@@ -139,6 +140,16 @@ class Settings:
         self.ai_randomize_level:int = self._get_value(
             "ai_randomize_level", legacy_level,
             lambda x: isinstance(x, int) and not isinstance(x, bool) and 1 <= x <= 5)
+        # One-shot quick limits for the next/prepared browser session.  They
+        # are independent from scheduled plans and re-arm on every start.
+        self.quick_stop_mode:str = self._get_value(
+            "quick_stop_mode", "off", lambda x: x in QUICK_STOP_MODES)
+        self.quick_stop_games:int = self._get_value(
+            "quick_stop_games", 3, lambda x: isinstance(x, int) and not isinstance(x, bool) and 1 <= x <= 999)
+        self.quick_stop_minutes:int = self._get_value(
+            "quick_stop_minutes", 120, lambda x: isinstance(x, int) and not isinstance(x, bool) and 1 <= x <= 1440)
+        self.quick_stop_finish_game:bool = self._get_value(
+            "quick_stop_finish_game", True, self.valid_bool)
         self.delay_random_lower:float = self._get_value("delay_random_lower", 1, lambda x: 0 <= x )
         self.delay_random_upper:float = self._get_value(
             "delay_random_upper",max(2, self.delay_random_lower), lambda x: x >= self.delay_random_lower)
