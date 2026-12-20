@@ -738,19 +738,28 @@ class BotManager:
     def _process_end_game(self):
         # End game processes
         # self.game_flow_id = None
+        game_state = self.game_state
+        completed_game = bool(
+            game_state is not None
+            and getattr(game_state, "is_round_started", False)
+            and getattr(game_state, "is_game_ended", False)
+        )
         self.game_state = None
         if self.browser:    # fix for corner case
             self.browser.overlay_clear_guidance()
         self.game_exception = None
         self.automation.on_end_game()
-        try:
-            self.scheduler.note_game_finished()
-        except Exception as e:  # pylint: disable=broad-except
-            LOGGER.debug("Scheduler note_game_finished failed: %s", e)
-        try:
-            self._note_quick_game_finished()
-        except Exception as e:  # pylint: disable=broad-except
-            LOGGER.debug("Quick stop note_game_finished failed: %s", e)
+        if completed_game:
+            try:
+                self.scheduler.note_game_finished()
+            except Exception as e:  # pylint: disable=broad-except
+                LOGGER.debug("Scheduler note_game_finished failed: %s", e)
+            try:
+                self._note_quick_game_finished()
+            except Exception as e:  # pylint: disable=broad-except
+                LOGGER.debug("Quick stop note_game_finished failed: %s", e)
+        else:
+            LOGGER.info("Game flow ended before a completed game; not counting toward plan/quick-stop limits")
         if self.pending_browser_shutdown:
             LOGGER.info("Shutting down browser after game end.")
             self.pending_browser_shutdown = False

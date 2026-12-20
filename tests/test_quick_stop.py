@@ -50,7 +50,7 @@ def _new_manager(mode="off", games=3, minutes=30, finish=True, running=True, in_
     )
     bm.browser = _FakeBrowser(running=running)
     bm.mitm_server = SimpleNamespace(proxy_str="http://127.0.0.1:10999")
-    bm.game_state = object() if in_game else None
+    bm.game_state = SimpleNamespace(is_round_started=True, is_game_ended=True) if in_game else None
     bm.pending_browser_shutdown = False
     bm._quick_stop_lock = threading.RLock()
     bm._quick_stop_active = False
@@ -97,13 +97,17 @@ class QuickStopTests(unittest.TestCase):
         self.assertFalse(bm.st.enable_automation)
         self.assertFalse(bm.st.auto_join_game)
 
-        bm._process_end_game()  # game 1
-        bm._process_end_game()  # game 2
+        def complete_game():
+            bm.game_state = SimpleNamespace(is_round_started=True, is_game_ended=True)
+            bm._process_end_game()
+
+        complete_game()  # game 1
+        complete_game()  # game 2
         self.assertEqual(bm.get_quick_stop_status()["games_done"], 2)
         self.assertFalse(bm.pending_browser_shutdown)
         self.assertTrue(bm.browser.is_running())
 
-        bm._process_end_game()  # game 3 reaches target
+        complete_game()  # game 3 reaches target
         self.assertEqual(bm.browser.stop_calls, [True])
         self.assertFalse(bm.browser.is_running())
         self.assertFalse(bm.is_automation_effectively_enabled())
@@ -137,11 +141,25 @@ class QuickStopTests(unittest.TestCase):
         s = bm.get_quick_stop_status()
         self.assertTrue(s["triggered"])
         self.assertEqual(s["reason"], "time_reached_wait_game")
-        bm._process_end_game()
+        bm._process_end_game()  # game_state still present from helper's in_game setup
         self.assertEqual(bm.browser.stop_calls, [True])
         self.assertFalse(bm.get_quick_stop_status()["active"])
         self.assertFalse(bm.st.enable_automation)
         self.assertFalse(bm.st.auto_join_game)
+
+    def test_aborted_connection_is_not_counted_as_completed_game(self):
+        bm = _new_manager(mode="games", games=2, running=True)
+        bm._arm_quick_stop()
+        # No round ever started / game was never finalized: flow ended early.
+        bm.game_state = SimpleNamespace(is_round_started=False, is_game_ended=False)
+        bm._process_end_game()
+        self.assertEqual(bm.get_quick_stop_status()["games_done"], 0)
+        self.assertTrue(bm.browser.is_running())
+        self.assertFalse(bm.pending_browser_shutdown)
+        # Normal finished game still counts.
+        bm.game_state = SimpleNamespace(is_round_started=True, is_game_ended=True)
+        bm._process_end_game()
+        self.assertEqual(bm.get_quick_stop_status()["games_done"], 1)
 
     def test_clock_limit_without_finish_game_closes_immediately(self):
         bm = _new_manager(mode="minutes", minutes=10, finish=False, running=True, in_game=True)
