@@ -564,13 +564,8 @@ def _snapshot(
             "auto_idle_move": bool(st.auto_idle_move),
             "auto_random_move": bool(st.auto_random_move),
             "auto_dahai_drag": bool(st.auto_dahai_drag),
-            "ai_randomize_choice": int(st.ai_randomize_choice),
-            # fork custom randomization (v2 "make AI dumber") parameters
-            "non_random_threshold": float(getattr(st, "non_random_threshold", 0.9)),
-            "reverse_allocation_probability_threshold": float(getattr(st, "reverse_allocation_probability_threshold", 0.5)),
-            "reverse_allocation_probability_degree": float(getattr(st, "reverse_allocation_probability_degree", 0.1)),
-            "completely_random_probability": float(getattr(st, "completely_random_probability", 0.05)),
-            "probability_truncation_threshold": float(getattr(st, "probability_truncation_threshold", 0.025)),
+            "ai_randomize_enabled": bool(getattr(st, "ai_randomize_enabled", True)),
+            "ai_randomize_level": int(getattr(st, "ai_randomize_level", 2)),
             "auto_reply_emoji_rate": float(st.auto_reply_emoji_rate),
             "delay_random_lower": float(st.delay_random_lower),
             "delay_random_upper": float(st.delay_random_upper),
@@ -640,14 +635,12 @@ def _snapshot(
 BOOL_FIELDS = set("""auto_launch_browser enable_chrome_ext enable_proxinject ui_show_tooltips
 enable_belief_radar enable_belief_overlay overlay_follow_theme enable_lan_companion auto_idle_move
 auto_random_move auto_dahai_drag clear_mjapi_secret clear_akagi_ot_apikey schedule_enabled
-headless_mode watch_window watch_embedded""".split())
+headless_mode watch_window watch_embedded ai_randomize_enabled""".split())
 INT_RANGES = {"browser_width": (320, 7680), "browser_height": (240, 4320), "mitm_port": (1000, 65535),
-              "ai_randomize_choice": (0, 5), "auto_join_level": (0, 4)}
+              "ai_randomize_level": (1, 5), "auto_join_level": (0, 4)}
 FLOAT_RANGES = {"auto_reply_emoji_rate": (0, 1), "delay_random_lower": (0, math.inf),
                 "delay_random_upper": (0, math.inf),
-                "non_random_threshold": (0, 1), "reverse_allocation_probability_threshold": (0, 1),
-                "reverse_allocation_probability_degree": (0, 1), "completely_random_probability": (0, 1),
-                "probability_truncation_threshold": (0, 1)}
+                }
 ENUM_FIELDS = {"ui_theme": UI_THEME_WHITELIST, "ui_color_mode": UI_COLOR_MODE_WHITELIST,
                "model_type": MODEL_TYPE_STRINGS, "language": LAN_OPTIONS, "auto_join_mode": GAME_MODES}
 BOT_FIELDS = set("""model_type model_file model_file_3p akagi_ot_url akagi_ot_apikey mjapi_url

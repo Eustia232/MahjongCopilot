@@ -122,17 +122,23 @@ class Settings:
         self.auto_reply_emoji_rate:float = self._get_value("auto_reply_emoji_rate", 0.3, lambda x: 0 <= x <= 1)
         self.auto_emoji_intervel:float = self._get_value("auto_emoji_intervel", 5.0, lambda x: 1.0 < x < 30.0)
         self.auto_dahai_drag:bool = self._get_value("auto_dahai_drag", True, self.valid_bool)
-        self.ai_randomize_choice:int = self._get_value("ai_randomize_choice", 1, lambda x: 0 <= x <= 5)
-        # fork custom v2 “AI 变笨” randomization parameters
-        self.non_random_threshold:float = self._get_value("non_random_threshold", 0.9, lambda x: 0 <= x <= 1)
-        self.reverse_allocation_probability_threshold:float = self._get_value(
-            "reverse_allocation_probability_threshold", 0.5, lambda x: 0 <= x <= 1)
-        self.reverse_allocation_probability_degree:float = self._get_value(
-            "reverse_allocation_probability_degree", 0.1, lambda x: 0 <= x <= 1)
-        self.completely_random_probability:float = self._get_value(
-            "completely_random_probability", 0.05, lambda x: 0 <= x <= 1)
-        self.probability_truncation_threshold:float = self._get_value(
-            "probability_truncation_threshold", 0.025, lambda x: 0 <= x <= 1)
+        # Controlled discard weakening: one enable flag + tiers 1..5.
+        # Migrate the old ``ai_randomize_choice``: 0 meant off; its 1..5
+        # levels map to the adjacent new tier (1 -> 2 ... 4 -> 5, 5 -> 5).
+        # The five old raw v2 tuning fields are intentionally retired.
+        legacy_choice = self._settings_dict.get("ai_randomize_choice", None)
+        legacy_enabled = True
+        legacy_level = 2
+        if isinstance(legacy_choice, int) and not isinstance(legacy_choice, bool) and 0 <= legacy_choice <= 5:
+            if legacy_choice == 0:
+                legacy_enabled = False
+            else:
+                legacy_level = min(5, legacy_choice + 1)
+        self.ai_randomize_enabled:bool = self._get_value(
+            "ai_randomize_enabled", legacy_enabled, self.valid_bool)
+        self.ai_randomize_level:int = self._get_value(
+            "ai_randomize_level", legacy_level,
+            lambda x: isinstance(x, int) and not isinstance(x, bool) and 1 <= x <= 5)
         self.delay_random_lower:float = self._get_value("delay_random_lower", 1, lambda x: 0 <= x )
         self.delay_random_upper:float = self._get_value(
             "delay_random_upper",max(2, self.delay_random_lower), lambda x: x >= self.delay_random_lower)

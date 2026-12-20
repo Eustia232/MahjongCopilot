@@ -211,24 +211,35 @@ class SettingsWindow(tk.Toplevel):
         _entry = ttk.Checkbutton(main_frame, variable=self.auto_drag_dahai_var, text=self.st.lan().DRAG_DAHAI, width=std_wid)
         _entry.grid(row=cur_row, column=3, **args_entry)
         
-        # randomize choice 
-        cur_row += 1       
+        # controlled "make AI dumber": one toggle + one tier
+        cur_row += 1
         _label = ttk.Label(main_frame, text=self.st.lan().RANDOM_CHOICE)
         _label.grid(row=cur_row, column=0, **args_label)
-        self.randomized_choice_var = tk.StringVar(value=self.st.ai_randomize_choice)
-        options = ['0 (Off)',1,2,3,4,5]
-        random_choice_entry = ttk.Combobox(
-            main_frame, textvariable=self.randomized_choice_var, values=options, state="readonly", width=std_wid)
-        random_choice_entry.grid(row=cur_row, column=1, **args_entry)
-        # reply emoji chance
-        _label = ttk.Label(main_frame, text=self.st.lan().REPLY_EMOJI_CHANCE)
+        self.randomize_enabled_var = tk.BooleanVar(value=self.st.ai_randomize_enabled)
+        _random_check = ttk.Checkbutton(
+            main_frame, variable=self.randomize_enabled_var, text="让 AI 变笨", width=std_wid)
+        _random_check.grid(row=cur_row, column=1, **args_entry)
+        _label = ttk.Label(main_frame, text="变笨档位")
         _label.grid(row=cur_row, column=2, **args_label)
+        options = ["1 轻微", "2 轻度", "3 标准", "4 较强", "5 明显"]
+        current_level = str(self.st.ai_randomize_level)
+        current_label = next((item for item in options if item.split(" ")[0] == current_level), options[1])
+        self.randomize_level_var = tk.StringVar(value=current_label)
+        _level_combo = ttk.Combobox(
+            main_frame, textvariable=self.randomize_level_var, values=options,
+            state="readonly", width=std_wid)
+        _level_combo.grid(row=cur_row, column=3, **args_entry)
+
+        # reply emoji chance
+        cur_row += 1
+        _label = ttk.Label(main_frame, text=self.st.lan().REPLY_EMOJI_CHANCE)
+        _label.grid(row=cur_row, column=0, **args_label)
         options = [f"{i*10}%" for i in range(11)]
         options[0] = '0% (off)'
         self.reply_emoji_var = tk.StringVar(value=f"{int(self.st.auto_reply_emoji_rate*100)}%")
         _combo = ttk.Combobox(
             main_frame, textvariable=self.reply_emoji_var, values=options, state="readonly", width=std_wid)
-        _combo.grid(row=cur_row, column=3, **args_entry)        
+        _combo.grid(row=cur_row, column=1, **args_entry)
         
         # random delay lower/upper
         cur_row += 1
@@ -310,7 +321,8 @@ class SettingsWindow(tk.Toplevel):
             self.model_updated = True
         
         # auto play settings
-        randomized_choice_new:int = int(self.randomized_choice_var.get().split(' ')[0])
+        randomize_enabled_new:bool = bool(self.randomize_enabled_var.get())
+        randomize_level_new:int = int(self.randomize_level_var.get().split(' ')[0])
         reply_emoji_new:float = int(self.reply_emoji_var.get().split('%')[0])/100
         try:
             delay_lower_new = self.delay_random_lower_var.get()
@@ -345,7 +357,8 @@ class SettingsWindow(tk.Toplevel):
         self.st.auto_idle_move = self.auto_idle_move_var.get()
         self.st.auto_dahai_drag = self.auto_drag_dahai_var.get()
         self.st.auto_random_move = self.random_move_var.get()
-        self.st.ai_randomize_choice = randomized_choice_new
+        self.st.ai_randomize_enabled = randomize_enabled_new
+        self.st.ai_randomize_level = randomize_level_new
         self.st.auto_reply_emoji_rate = reply_emoji_new        
         self.st.delay_random_lower = delay_lower_new
         self.st.delay_random_upper = delay_upper_new

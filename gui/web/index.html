@@ -1287,14 +1287,6 @@
         </div>
         <div class="form-grid">
           <div class="field">
-            <label>动作随机档位</label>
-            <select id="s-rand-choice">
-              <option value="0">0 (严格首选)</option>
-              <option value="1">1</option><option value="2">2</option>
-              <option value="3">3</option><option value="4">4</option><option value="5">5</option>
-            </select>
-          </div>
-          <div class="field">
             <label>表情回复率</label>
             <select id="s-emoji-rate">
               <option value="0">0%</option><option value="0.1">10%</option><option value="0.2">20%</option>
@@ -1304,20 +1296,31 @@
             </select>
           </div>
         </div>
-          <div class="form-grid">
-            <div class="field"><label>最小延迟 (s)</label><input id="s-dmin" type="number" step="0.2" min="0" /></div>
-            <div class="field"><label>最大延迟 (s)</label><input id="s-dmax" type="number" step="0.2" min="0" /></div>
+        <div class="form-grid">
+          <div class="field"><label>最小延迟 (s)</label><input id="s-dmin" type="number" step="0.2" min="0" /></div>
+          <div class="field"><label>最大延迟 (s)</label><input id="s-dmax" type="number" step="0.2" min="0" /></div>
+        </div>
+        <div class="ctrl-row" style="margin-top:8px;">
+          <div>
+            <div class="ctrl-name">让 AI 变笨（受控随机出牌）</div>
+            <div style="font-size:10px;color:var(--muted);margin-top:2px;line-height:1.5;">只影响普通切牌，不会随机和牌、鸣牌或立直；模型置信度很高时仍保持首选，档位越高越容易打次优牌</div>
           </div>
-          <div class="card-title" style="margin-top:10px;font-size:11px;color:var(--muted);">自定义随机变笨 v2（每天出牌经此随机化；不随机阈值以上保持首选）</div>
-          <div class="form-grid">
-            <div class="field"><label>不随机阈值 a (0-1)</label><input id="s-non-rand" type="number" step="0.05" min="0" max="1" /></div>
-            <div class="field"><label>反配阈值 b (0-1)</label><input id="s-rev-th" type="number" step="0.05" min="0" max="1" /></div>
+          <label class="switch"><input id="s-ai-randomize" type="checkbox" onchange="syncAiRandomizeRows()"><span class="slider"></span></label>
+        </div>
+        <div class="form-grid" id="row-ai-randomize-level">
+          <div class="field">
+            <label>变笨档位</label>
+            <select id="s-ai-randomize-level">
+              <option value="1">1 · 轻微</option>
+              <option value="2">2 · 轻度</option>
+              <option value="3">3 · 标准</option>
+              <option value="4">4 · 较强</option>
+              <option value="5">5 · 明显</option>
+            </select>
           </div>
-          <div class="form-grid">
-            <div class="field"><label>反配程度 c (0-1)</label><input id="s-rev-deg" type="number" step="0.05" min="0" max="1" /></div>
-            <div class="field"><label>完全随机概率 d (0-1)</label><input id="s-crand" type="number" step="0.01" min="0" max="1" /></div>
+          <div class="field" style="align-self:end;">
+            <div style="font-size:10px;color:var(--muted);line-height:1.5;padding-bottom:8px;">关闭后所有切牌严格保持模型首选；修改后每次出牌立即生效</div>
           </div>
-          <div class="field"><label>概率截断阈值 e (0-1)</label><input id="s-ptrunc" type="number" step="0.005" min="0" max="1" /></div>
         </div>
 
       <div id="tab-join" class="tab-pane">
@@ -1937,7 +1940,18 @@ function syncWatchRow() {
   const row = document.getElementById('row-watch');
   if (!row) return;
   row.style.opacity = headless ? '1' : '.55';
-  row.title = headless ? '无头运行时可显示只读旁观小窗' : '需要先启用「无头运行」';
+  row.title = headless ? '无头运行时可嵌入只读旁观画面' : '需要先启用「无头运行」';
+}
+
+function syncAiRandomizeRows() {
+  const enabled = document.getElementById('s-ai-randomize').checked;
+  const row = document.getElementById('row-ai-randomize-level');
+  const level = document.getElementById('s-ai-randomize-level');
+  if (row) {
+    row.style.opacity = enabled ? '1' : '.5';
+    row.title = enabled ? '档位越高，越容易偏离模型首选' : '开关关闭时严格保持模型首选';
+  }
+  if (level) level.disabled = !enabled;
 }
 
 function openSettingsModal() {
@@ -1997,15 +2011,12 @@ document.getElementById('s-watch').checked = cfg.watch_embedded !== false;
   document.getElementById('s-rand-move').checked = !!cfg.auto_random_move;
   document.getElementById('s-idle-move').checked = !!cfg.auto_idle_move;
   document.getElementById('s-drag-dahai').checked = !!cfg.auto_dahai_drag;
-  document.getElementById('s-rand-choice').value = String(cfg.ai_randomize_choice ?? 1);
+  document.getElementById('s-ai-randomize').checked = cfg.ai_randomize_enabled !== false;
+  document.getElementById('s-ai-randomize-level').value = String(cfg.ai_randomize_level ?? 2);
+  syncAiRandomizeRows();
   document.getElementById('s-emoji-rate').value = String(Math.round((cfg.auto_reply_emoji_rate ?? 0.3) * 10) / 10);
   document.getElementById('s-dmin').value = cfg.delay_random_lower ?? 1.0;
   document.getElementById('s-dmax').value = cfg.delay_random_upper ?? 4.0;
-  document.getElementById('s-non-rand').value = cfg.non_random_threshold ?? 0.9;
-  document.getElementById('s-rev-th').value = cfg.reverse_allocation_probability_threshold ?? 0.5;
-  document.getElementById('s-rev-deg').value = cfg.reverse_allocation_probability_degree ?? 0.1;
-  document.getElementById('s-crand').value = cfg.completely_random_probability ?? 0.05;
-  document.getElementById('s-ptrunc').value = cfg.probability_truncation_threshold ?? 0.025;
 
   document.getElementById('s-sched-enabled').checked = !!cfg.schedule_enabled;
   hydrateSchedPlans(cfg);
@@ -2059,15 +2070,11 @@ async function saveFullSettings() {
     auto_random_move: document.getElementById('s-rand-move').checked,
     auto_idle_move: document.getElementById('s-idle-move').checked,
     auto_dahai_drag: document.getElementById('s-drag-dahai').checked,
-    ai_randomize_choice: parseInt(document.getElementById('s-rand-choice').value || '0', 10),
+    ai_randomize_enabled: document.getElementById('s-ai-randomize').checked,
+    ai_randomize_level: parseInt(document.getElementById('s-ai-randomize-level').value || '2', 10),
     auto_reply_emoji_rate: parseFloat(document.getElementById('s-emoji-rate').value || '0'),
     delay_random_lower: parseFloat(document.getElementById('s-dmin').value || '1'),
     delay_random_upper: parseFloat(document.getElementById('s-dmax').value || '4'),
-    non_random_threshold: parseFloat(document.getElementById('s-non-rand').value || '0.9'),
-    reverse_allocation_probability_threshold: parseFloat(document.getElementById('s-rev-th').value || '0.5'),
-    reverse_allocation_probability_degree: parseFloat(document.getElementById('s-rev-deg').value || '0.1'),
-    completely_random_probability: parseFloat(document.getElementById('s-crand').value || '0.05'),
-    probability_truncation_threshold: parseFloat(document.getElementById('s-ptrunc').value || '0.025'),
     schedule_enabled: document.getElementById('s-sched-enabled').checked,
     schedule_plans: collectSchedPlans(),
     auto_join_level: parseInt(document.getElementById('s-join-level').value || '1', 10),

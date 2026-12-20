@@ -9,11 +9,10 @@
 from dataclasses import dataclass, field
 import time
 import random
-import math
 import threading
 from typing import Iterable, Iterator
 
-from common.mj_helper import MjaiType, MSType, MJAI_TILES_19, MJAI_TILES_28, MJAI_TILES_SORTED
+from common.mj_helper import MjaiType, MSType, MJAI_TILES_19, MJAI_TILES_28
 from common.mj_helper import sort_mjai_tiles, cvt_ms2mjai
 from common.log_helper import LOGGER
 from common.settings import Settings
@@ -21,6 +20,7 @@ from common.utils import UiState, GAME_MODES
 
 from .img_proc import ImgTemp, GameVisual
 from .browser import GameBrowser
+from .discard_randomizer import choose_discard
 from .game_state import GameInfo, GameState
 
 
@@ -290,6 +290,8 @@ class Automation:
         self.g_v = GameVisual(browser)
         
         self._task:AutomationTask = None        # the task thread        
+        # One reaction gets one randomized decision, including across retries.
+        self._discard_decision_cache = None
         self.ui_state:UiState = UiState.NOT_RUNNING   # Where game UI is at. initially not running 
         
         self.last_emoji_time:float = 0.0        # timestamp of last emoji sent   
@@ -389,17 +391,17 @@ class Automation:
         op_step = game_state.last_op_step
         mjai_type = mjai_action['type']        
         
-        # 保留 fork 自定义的“随机变笨 v2”逻辑：每次出牌都经过 randomize_action，
-        # 由 non_random_threshold / reverse_allocation_* / completely_random_probability /
-        # probability_truncation_threshold 控制是否偏离模型首选。
-        mjai_action = self.randomize_action(mjai_action, gi)
         # Dahai action
         if  mjai_type == MjaiType.DAHAI:       
             if gi.self_reached:
                 # already in reach state. no need to automate dahai
                 LOGGER.info("Skip automating dahai, already in REACH")
                 game_state.last_reaction_pending = False        # cancel pending state so i won't be retried
-                return False             
+                return False
+            # Controlled "dumber AI" randomization applies only to ordinary
+            # discards. Calls, wins, riichi declarations and riichi auto-discard
+            # are deliberately left untouched.
+            mjai_action = self.randomize_action(mjai_action, gi)
             more_steps:list[ActionStep] = self.steps_action_dahai(mjai_action, gi)
         
         # "button" action
@@ -427,87 +429,52 @@ class Automation:
         return True
     
     def randomize_action(self, action:dict, gi:GameInfo) -> dict:
-        """ Randomize ai choice (fork custom v2).
+        """Optionally replace a normal discard using one tier setting.
 
-        Controlled by five settings:
-          a = non_random_threshold
-          b = reverse_allocation_probability_threshold
-          c = reverse_allocation_probability_degree
-          d = completely_random_probability
-          e = probability_truncation_threshold
+        A decision is cached by reaction object identity so automatic retries
+        replay the same chosen tile instead of re-rolling a second time.
         """
-        a = self.st.non_random_threshold
-        b = self.st.reverse_allocation_probability_threshold
-        c = self.st.reverse_allocation_probability_degree
-        d = self.st.completely_random_probability
-        e = self.st.probability_truncation_threshold
-
-        mjai_type = action['type']
-        if mjai_type == MjaiType.DAHAI:
-            orig_pai = action['pai']
-            options:dict = action['meta_options']            # e.g. {'1m':0.95, 'P':0.045, 'N':0.005, ...}
-            top_ops:list = [(k, v) for k, v in options[:6] if k in MJAI_TILES_SORTED]
-            if len(top_ops) < 1 or len(top_ops[0]) < 2:
-                return action
-            elif top_ops[0][1] >= a:
-                top_ops_powered = [(top_ops[0][0], 1)]
-            else:
-                # 截断低概率候选
-                for i, item in enumerate(top_ops):
-                    if item[1] < e:
-                        top_ops = top_ops[:i]
-                        break
-                if not top_ops:
-                    return action
-                if random.random() < d:
-                    # 以 d 的概率直接选择保留列表中的最后一位
-                    top_ops_powered = [(top_ops[-1][0], 1)]
-                else:
-                    if top_ops[0][1] <= b:
-                        top_ops_tmp = [(k, -math.log(max(v, 1e-12))) for k, v in top_ops]
-                    else:
-                        num = len(top_ops)
-                        top_ops_tmp = [(k, v * (1 - c) + 1 / num * c) for k, v in top_ops]
-                    sum_probs = sum([v for k, v in top_ops_tmp])
-                    top_ops_powered = [(k, v / sum_probs) for k, v in top_ops_tmp]
-
-            # 1. Calculate cumulative probabilities
-            cumulative_probs = [top_ops_powered[0][1]]
-            for i in range(1, len(top_ops_powered)):
-                cumulative_probs.append(cumulative_probs[-1] + top_ops_powered[i][1])
-
-            # 2. Pick an option based on a random number
-            rand_prob = random.random()  # Random float: 0.0 <= x < 1.0
-            chosen_pai = orig_pai  # Default in case no option is selected, for safety
-            prob = top_ops_powered[0][1]
-            orig_prob = top_ops[0][1] if len(top_ops[0]) > 1 else prob
-            for i, cum_prob in enumerate(cumulative_probs):
-                if rand_prob < cum_prob:
-                    chosen_pai = top_ops_powered[i][0]  # This is the selected key based on probability
-                    prob = top_ops_powered[i][1]        # the probability
-                    if i < len(top_ops):
-                        orig_prob = top_ops[i][1]
-                    break
-                
-            if chosen_pai == orig_pai:  # return original action if no change
-                change_str = f"{action['pai']} Unchanged"
-            else:
-                change_str = f"{action['pai']} -> {chosen_pai}"
-            
-            # generate new action for changed tile
-            tsumogiri = chosen_pai == gi.my_tsumohai
-            new_action = {
-                'type': MjaiType.DAHAI,
-                'actor': action['actor'],
-                'pai': chosen_pai,
-                'tsumogiri': tsumogiri
-            }
-            msg = f"Randomized dahai: {change_str} ({orig_prob*100:.1f}% -> {prob*100:.1f}%)"
-            LOGGER.debug(msg)
-            return new_action
-        # other MJAI types
-        else:
+        if action.get('type') != MjaiType.DAHAI:
             return action
+        if not bool(getattr(self.st, "ai_randomize_enabled", False)):
+            return action
+
+        cache = getattr(self, "_discard_decision_cache", None)
+        if cache is not None and cache[0] is action:
+            decision = cache[1]
+        else:
+            decision = choose_discard(
+                action.get('meta_options'),
+                getattr(self.st, "ai_randomize_level", 2),
+            )
+            self._discard_decision_cache = (action, decision)
+
+        if decision.chosen is not None:
+            LOGGER.debug(
+                "Discard randomizer tier=%s reason=%s: top=%s(%.1f%%) -> %s"
+                " (original %.1f%%, sampled %.1f%%, noise=%.2f, temp=%.2f,"
+                " gate=%.2f, candidates=%d)",
+                decision.tier, decision.reason, decision.top, decision.top_probability * 100.0,
+                decision.chosen, decision.chosen_probability * 100.0,
+                decision.sampled_probability * 100.0, decision.effective_noise,
+                decision.effective_temperature, decision.confidence_gate,
+                decision.candidate_count,
+            )
+
+        chosen_pai = decision.chosen
+        orig_pai = action.get('pai')
+        if chosen_pai is None or chosen_pai == orig_pai:
+            return action
+
+        # Preserve any future action fields while removing model-only metadata.
+        new_action = {
+            key: value for key, value in action.items()
+            if key not in ('meta', 'meta_options')
+        }
+        new_action['pai'] = chosen_pai
+        tsumogiri = chosen_pai == getattr(gi, 'my_tsumohai', None)
+        new_action['tsumogiri'] = tsumogiri
+        return new_action
 
     
     def last_exec_time(self) -> float:
