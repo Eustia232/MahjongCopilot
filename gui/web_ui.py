@@ -354,10 +354,11 @@ def _active_log_path() -> Optional[Path]:
     if isinstance(name, str) and name:
         path = Path(name)
         try:
-            if path.is_file():
-                return path
+            # Configured current-process log: if it has not been created yet,
+            # report missing instead of silently tailing a stale previous run.
+            return path if path.is_file() else None
         except OSError:
-            pass
+            return None
     try:
         log_dir = Path(utils.sub_folder(utils.Folder.LOG))
         candidates = []
@@ -739,8 +740,61 @@ def _find_platform_browser_candidates(platform_name: Optional[str] = None) -> Li
     return candidates
 
 
-def _launch_desktop_app_window(url: str) -> Optional[subprocess.Popen]:
-    """跨平台优先用 Edge/Chrome/Chromium --app 模式打开独立窗口，无可用时回退系统默认浏览器。"""
+def _native_shell_command(url: str) -> List[str]:
+    """Command line that re-enters this app in the lightweight WebView2 shell."""
+    if getattr(sys, "frozen", False):
+        return [sys.executable, "--native-shell", url]
+    main_py = Path(__file__).resolve().parents[1] / "main.py"
+    return [sys.executable, str(main_py), "--native-shell", url]
+
+
+def _launch_native_shell_window(url: str) -> Optional[subprocess.Popen]:
+    """Start the frameless WebView2 shell on Windows; None if it cannot start."""
+    if sys.platform != "win32":
+        return None
+    child_log = None
+    try:
+        log_path = Path(utils.sub_folder(utils.Folder.LOG)) / "native_shell.log"
+        child_log = open(log_path, "ab", buffering=0)
+        child_env = os.environ.copy()
+        if child_env.get("MJC_NATIVE_SHELL_DEBUG"):
+            child_env["MJC_NATIVE_DEBUG"] = "1"
+        kwargs: Dict[str, Any] = {
+            "stdin": subprocess.DEVNULL,
+            "stdout": child_log,
+            "stderr": child_log,
+            "close_fds": True,
+            "env": child_env,
+        }
+        creationflags = int(getattr(subprocess, "CREATE_NO_WINDOW", 0) or 0)
+        if creationflags:
+            kwargs["creationflags"] = creationflags
+        proc = subprocess.Popen(_native_shell_command(url), **kwargs)
+        child_log.close()
+    except Exception as e:  # pylint: disable=broad-except
+        if child_log is not None:
+            try:
+                child_log.close()
+            except Exception:
+                pass
+        LOGGER.warning("Native WebView2 shell failed to spawn: %s", e)
+        return None
+    # Catch missing runtime/import errors quickly and fall back to Edge --app.
+    time.sleep(0.9)
+    code = proc.poll()
+    if code is not None:
+        LOGGER.warning("Native WebView2 shell exited during startup (code=%s); using Edge fallback", code)
+        return None
+    try:
+        setattr(proc, "mjc_native", True)
+    except Exception:  # pylint: disable=broad-except
+        pass
+    LOGGER.info("Native WebView2 shell started: pid=%s", proc.pid)
+    return proc
+
+
+def _launch_edge_app_window(url: str) -> Optional[subprocess.Popen]:
+    """Fallback: Edge/Chrome/Chromium --app window, then default browser."""
     profile_dir = str(Path(tempfile.gettempdir()) / "mjcopilot_ui_profile")
     for exe in _find_platform_browser_candidates():
         if exe and os.path.exists(exe):
@@ -761,6 +815,14 @@ def _launch_desktop_app_window(url: str) -> Optional[subprocess.Popen]:
                 LOGGER.warning("Failed to launch app window via %s: %s", exe, e)
     webbrowser.open(url)
     return None
+
+
+def _launch_desktop_app_window(url: str) -> Optional[subprocess.Popen]:
+    """Prefer integrated frameless WebView2 window; fall back to Edge --app."""
+    native = _launch_native_shell_window(url)
+    if native is not None:
+        return native
+    return _launch_edge_app_window(url)
 
 
 def _open_folder_cross_platform(folder_path: str) -> None:
@@ -1163,6 +1225,16 @@ class ModernWebGUI:
             # 同时驱动 BotManager 刷新局内 Overlay 叠层（原由旧 Tkinter 定时器驱动），
             # 以及无头运行时只读旁观小窗的截图绘制。
             while not self._stop_event.is_set():
+                # Integrated WebView2 shell died unexpectedly -> fall back to Edge.
+                if self._app_proc is not None and getattr(self._app_proc, "mjc_native", False):
+                    exit_code = self._app_proc.poll()
+                    if exit_code is not None:
+                        self._app_proc = None
+                        # Normal window close sends /api/action shutdown just before exiting.
+                        if self._stop_event.wait(0.55):
+                            break
+                        LOGGER.warning("Native shell exited unexpectedly (code=%s); falling back to Edge app window", exit_code)
+                        self._app_proc = _launch_edge_app_window(url)
                 now = time.monotonic()
                 if now - last_overlay_tick >= 0.2:
                     last_overlay_tick = now
@@ -1193,6 +1265,17 @@ class ModernWebGUI:
 
     def shutdown(self):
         self._stop_event.set()
+        proc = self._app_proc
+        self._app_proc = None
+        if proc is not None and getattr(proc, "mjc_native", False) and proc.poll() is None:
+            try:
+                proc.terminate()
+                proc.wait(timeout=2.0)
+            except Exception:  # pylint: disable=broad-except
+                try:
+                    proc.kill()
+                except Exception:
+                    pass
         try:
             self.st.save_json()
         except Exception:

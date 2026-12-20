@@ -10,6 +10,7 @@
 <link rel="icon" type="image/png" sizes="512x512" href="icon.png" />
 <link rel="apple-touch-icon" href="icon-192.png" />
 <title>MahjongCopilot</title>
+<script>try{if(new URLSearchParams(location.search).has('native_shell'))document.documentElement.classList.add('native-shell');}catch(e){}</script>
 <style>
   /* =========================================================================
    * 集中式 Design Tokens 注册表：3 皮肤 (linear / wa / native) × 深/浅模式
@@ -189,6 +190,73 @@
   }
   .mono { font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
 
+  /* ── 原生 WebView2 无边框窗：页面内自绘一体化标题栏 ─────────────────── */
+  html.native-shell { --native-titlebar-h: 38px; }
+  .native-titlebar { display: none; }
+  html.native-shell .native-titlebar {
+    display: flex; align-items: stretch; box-sizing: border-box;
+    position: sticky; top: 0; left: 0; right: 0; z-index: 1000;
+    width: 100%; height: var(--native-titlebar-h); flex: none;
+    color: var(--text); background: var(--bg);
+    border-bottom: 1px solid var(--border);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, .035), 0 6px 20px rgba(0, 0, 0, .16);
+    user-select: none; -webkit-user-select: none; overflow: hidden;
+  }
+  html.native-shell .native-titlebar::after {
+    content: ""; position: absolute; left: 0; right: 0; bottom: 0; height: 1px;
+    pointer-events: none; opacity: .6;
+    background: linear-gradient(90deg, var(--accent-border), var(--border) 22%, var(--border));
+  }
+  html.native-shell .shell {
+    min-height: calc(100vh - var(--native-titlebar-h));
+  }
+  html.native-shell .rail {
+    top: var(--native-titlebar-h);
+    height: calc(100vh - var(--native-titlebar-h));
+  }
+  html.native-shell .brand-title { display: none; }
+  html.native-shell .log-drawer,
+  html.native-shell .log-backdrop,
+  html.native-shell .modal-backdrop { top: var(--native-titlebar-h); }
+  html.native-shell .log-drawer { bottom: 0; height: auto; }
+  html.native-shell .toast { z-index: 1001; }
+  .native-title-left {
+    display: flex; align-items: center; gap: 8px; flex: none;
+    padding: 0 12px 0 10px; min-width: 0;
+  }
+  .native-title-logo {
+    width: 24px; height: 24px; border-radius: 6px; object-fit: cover; flex: none;
+    box-shadow: 0 0 0 1px var(--border-strong), 0 2px 7px rgba(0, 0, 0, .28);
+    pointer-events: none; -webkit-user-drag: none;
+  }
+  .native-title-name {
+    font-size: 12.5px; font-weight: 750; letter-spacing: .25px; color: var(--text);
+    white-space: nowrap;
+  }
+  .native-title-tag {
+    font-family: var(--font-mono); font-size: 8.5px; font-weight: 700; letter-spacing: .9px;
+    color: var(--muted); padding: 1.5px 6px; border-radius: 999px;
+    border: 1px solid var(--border); background: var(--surface-2); line-height: 1.3;
+    white-space: nowrap; pointer-events: none;
+  }
+  .native-drag-fill { flex: 1; min-width: 24px; align-self: stretch; }
+  .native-win-controls { display: flex; align-items: stretch; flex: none; align-self: stretch; }
+  .win-btn {
+    appearance: none; -webkit-appearance: none; border: 0; background: transparent;
+    width: 46px; height: 100%; padding: 0; margin: 0; border-radius: 0;
+    display: inline-flex; align-items: center; justify-content: center;
+    color: var(--muted); cursor: default;
+    transition: background-color .12s ease, color .12s ease;
+  }
+  .win-btn:hover { background: rgba(127, 139, 160, .16); color: var(--text); }
+  .win-btn:active { background: rgba(127, 139, 160, .24); }
+  .win-btn-close:hover { background: #e81123; color: #fff; }
+  .win-btn-close:active { background: #c50f1f; color: #fff; }
+  .win-btn svg { width: 12px; height: 12px; display: block; pointer-events: none; overflow: visible; }
+  .win-btn .ico-restore { display: none; }
+  html.native-maximized .win-btn-max .ico-max { display: none; }
+  html.native-maximized .win-btn-max .ico-restore { display: block; }
+
   /* 全局可关闭 ? 提示气泡（默认关闭，开启时激活） */
   [data-tooltips="on"] [data-tip] { position: relative; }
   [data-tooltips="on"] [data-tip]:hover::after {
@@ -231,13 +299,12 @@
   }
   .rail-logo {
     width: 34px; height: 34px;
-    border-radius: 10px;
-    background: var(--accent);
-    color: var(--accent-fg);
-    display: grid; place-items: center;
-    font-weight: 800; font-size: 16px;
+    border-radius: 10px; overflow: hidden; flex: none;
+    background: var(--surface-2);
+    box-shadow: 0 0 0 1px var(--border-strong), 0 4px 12px rgba(0, 0, 0, .22);
     margin-bottom: 6px;
   }
+  .rail-logo img { width: 100%; height: 100%; display: block; object-fit: cover; }
   .rail-btn {
     width: 38px; height: 38px;
     border-radius: 10px;
@@ -820,10 +887,30 @@
 </style>
 </head>
 <body>
+<header id="native-titlebar" class="native-titlebar pywebview-drag-region" aria-label="窗口标题栏">
+  <div class="native-title-left">
+    <img class="native-title-logo" src="icon-192.png" alt="" draggable="false" />
+    <span class="native-title-name">MahjongCopilot</span>
+    <span class="native-title-tag">DESKTOP</span>
+  </div>
+  <div class="native-drag-fill pywebview-drag-region"></div>
+  <div class="native-win-controls" role="group" aria-label="窗口控制">
+    <button type="button" class="win-btn win-btn-min" id="win-min-btn" title="最小化" aria-label="最小化" onmousedown="event.stopPropagation()" onclick="nativeMinimize()">
+      <svg viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.15" stroke-linecap="round" aria-hidden="true"><path d="M1.5 6.25h9"/></svg>
+    </button>
+    <button type="button" class="win-btn win-btn-max" id="win-max-btn" title="最大化" aria-label="最大化" onmousedown="event.stopPropagation()" onclick="nativeToggleMaximize()">
+      <svg class="ico-max" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.15" stroke-linejoin="round" aria-hidden="true"><rect x="1.6" y="1.6" width="8.8" height="8.8" rx=".8"/></svg>
+      <svg class="ico-restore" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.08" stroke-linejoin="round" aria-hidden="true"><path d="M3.4 3.4V1.9h6.7v6.7H8.6"/><rect x="1.9" y="3.4" width="6.7" height="6.7" rx=".8"/></svg>
+    </button>
+    <button type="button" class="win-btn win-btn-close" id="win-close-btn" title="关闭" aria-label="关闭" onmousedown="event.stopPropagation()" onclick="nativeClose()">
+      <svg viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" aria-hidden="true"><path d="M1.7 1.7l8.6 8.6M10.3 1.7l-8.6 8.6"/></svg>
+    </button>
+  </div>
+</header>
 <div class="shell">
   <!-- 左侧窄导轨（移动端自动切底栏） -->
   <nav class="rail" aria-label="主导航">
-    <div class="rail-logo">雀</div>
+    <div class="rail-logo"><img src="icon-192.png" alt="MahjongCopilot" draggable="false" /></div>
     <button class="rail-btn active" onclick="window.scrollTo({top:0,behavior:'smooth'})" data-tip="战术主屏" title="战术主屏">◈</button>
     <button class="rail-btn" onclick="openSettingsModal()" data-tip="完整设置" title="完整设置">⚙</button>
     <button class="rail-btn" id="rail-log" onclick="toggleLogDrawer()" data-tip="实时日志" title="实时日志" aria-controls="log-drawer" aria-expanded="false">▤</button>
@@ -2139,6 +2226,82 @@ function onLogViewScroll() {
   }
 }
 
+// ── 原生无边框 WebView2 壳：自绘标题栏窗口控制 ────────────────────────────
+let nativeMaximized = false;
+function nativeApi() {
+  try {
+    return (window.pywebview && window.pywebview.api) || null;
+  } catch (_) {
+    return null;
+  }
+}
+function setNativeMaximized(value) {
+  nativeMaximized = !!value;
+  document.documentElement.classList.toggle('native-maximized', nativeMaximized);
+  const btn = document.getElementById('win-max-btn');
+  if (btn) {
+    btn.title = nativeMaximized ? '还原' : '最大化';
+    btn.setAttribute('aria-label', nativeMaximized ? '还原' : '最大化');
+  }
+}
+function nativeCall(name) {
+  const api = nativeApi();
+  if (!api || typeof api[name] !== 'function') return null;
+  try { return api[name](); } catch (_) { return null; }
+}
+function nativeSyncState() {
+  const result = nativeCall('is_maximized');
+  if (result && typeof result.then === 'function') {
+    result.then(v => setNativeMaximized(!!v)).catch(() => {});
+  } else if (typeof result === 'boolean') {
+    setNativeMaximized(result);
+  }
+}
+function nativeMinimize() {
+  const result = nativeCall('minimize');
+  if (result && typeof result.catch === 'function') result.catch(() => {});
+}
+function nativeToggleMaximize() {
+  const result = nativeCall('toggle_maximize');
+  if (result && typeof result.then === 'function') {
+    result.then(res => {
+      if (res && typeof res.maximized === 'boolean') setNativeMaximized(res.maximized);
+      else nativeSyncState();
+    }).catch(() => {});
+  } else if (result && typeof result.maximized === 'boolean') {
+    setNativeMaximized(result.maximized);
+  }
+}
+function nativeClose() {
+  const api = nativeApi();
+  if (api && typeof api.close === 'function') {
+    try {
+      const result = api.close();
+      if (result && typeof result.catch === 'function') result.catch(() => {});
+      return;
+    } catch (_) {}
+  }
+  sendAction('shutdown').then(() => { try { window.close(); } catch (_) {} });
+}
+function bindNativeTitlebar() {
+  if (!document.documentElement.classList.contains('native-shell')) return;
+  const bar = document.getElementById('native-titlebar');
+  if (!bar) return;
+  bar.addEventListener('dblclick', ev => {
+    if (ev.target.closest('.win-btn')) return;
+    nativeToggleMaximize();
+  });
+  // pywebview's drag handler listens on document.body mousedown; never let
+  // caption button presses start a window drag.
+  bar.querySelectorAll('.win-btn').forEach(btn => {
+    ['mousedown', 'pointerdown', 'touchstart'].forEach(name => {
+      btn.addEventListener(name, ev => ev.stopPropagation(), { passive: false });
+    });
+  });
+  window.addEventListener('pywebviewready', () => setTimeout(nativeSyncState, 60));
+  setTimeout(nativeSyncState, 260);
+}
+
 function confirmExit() {
   if (confirm('确定退出 MahjongCopilot？')) {
     sendAction('shutdown').then(() => window.close());
@@ -2429,6 +2592,7 @@ if (logViewInit) logViewInit.addEventListener('scroll', onLogViewScroll, { passi
 document.addEventListener('keydown', ev => {
   if (ev.key === 'Escape' && logDrawerOpen) closeLogDrawer();
 });
+bindNativeTitlebar();
 poll();
 </script>
 </body>

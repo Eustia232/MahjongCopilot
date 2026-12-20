@@ -17,14 +17,24 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 """
 
 import sys
-from common import utils
-from common.log_helper import LogHelper
-from common.settings import Settings
-from bot_manager import BotManager
 
 
 def main():
     """ Main entry point """
+    # Lightweight native WebView2 shell child (spawned by ModernWebGUI).
+    # Keep heavy imports inside the normal branch so the shell starts fast.
+    if "--native-shell" in sys.argv:
+        from gui.native_shell import run_native_shell
+        idx = sys.argv.index("--native-shell")
+        if idx + 1 >= len(sys.argv):
+            raise SystemExit("usage: --native-shell <app-url>")
+        raise SystemExit(run_native_shell(sys.argv[idx + 1]))
+
+    from common import utils
+    from common.log_helper import LogHelper
+    from common.settings import Settings
+    from bot_manager import BotManager
+
     LogHelper.config_logging()
     setting = Settings()
     # utils.set_dpi_awareness()
