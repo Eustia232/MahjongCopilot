@@ -541,6 +541,7 @@ def _snapshot(
             "browser_height": int(st.browser_height),
             "headless_mode": bool(getattr(st, "headless_mode", False)),
             "watch_window": bool(getattr(st, "watch_window", True)),
+            "watch_embedded": bool(getattr(st, "watch_embedded", True)),
             "ms_url": str(st.ms_url),
             "enable_chrome_ext": bool(st.enable_chrome_ext),
             "mitm_port": int(st.mitm_port),
@@ -639,7 +640,7 @@ def _snapshot(
 BOOL_FIELDS = set("""auto_launch_browser enable_chrome_ext enable_proxinject ui_show_tooltips
 enable_belief_radar enable_belief_overlay overlay_follow_theme enable_lan_companion auto_idle_move
 auto_random_move auto_dahai_drag clear_mjapi_secret clear_akagi_ot_apikey schedule_enabled
-headless_mode watch_window""".split())
+headless_mode watch_window watch_embedded""".split())
 INT_RANGES = {"browser_width": (320, 7680), "browser_height": (240, 4320), "mitm_port": (1000, 65535),
               "ai_randomize_choice": (0, 5), "auto_join_level": (0, 4)}
 FLOAT_RANGES = {"auto_reply_emoji_rate": (0, 1), "delay_random_lower": (0, math.inf),
@@ -852,11 +853,18 @@ class ModernWebGUI:
         self._server: Optional[ThreadingHTTPServer] = None
         self._app_proc: Optional[subprocess.Popen] = None
         self._watch_window = None
+        self._watch_hub = None
+        self._watch_fullscreen = None
+        self._watch_fullscreen_wanted = False
         self._lan_pin = None
         self._pin_issued = 0.0
         self._pin_failures = 0
         self._locked_until = 0.0
         self._auth_tokens: set[str] = set()
+
+    def _set_fullscreen_watch(self, wanted: bool):
+        """Request/show or close the explicit full-screen watch viewer."""
+        self._watch_fullscreen_wanted = bool(wanted)
 
     def _reset_pairing(self):
         self._lan_pin = None
@@ -1015,6 +1023,21 @@ class ModernWebGUI:
                     self._send_json(payload)
                     return
 
+                if parsed_path == "/api/watch/frame":
+                    # Latest headless screenshot for the embedded read-only viewer.
+                    with state_lock:
+                        if not self._check_api_auth():
+                            return
+                        hub = getattr(gui, "_watch_hub", None)
+                    data = hub.get_latest() if hub is not None else None
+                    if data:
+                        self._send_bytes(data, "image/png", "no-store")
+                    else:
+                        self.send_response(HTTPStatus.NO_CONTENT)
+                        self.send_header("Cache-Control", "no-store")
+                        self.end_headers()
+                    return
+
                 if parsed_path in ("/api/diagnose", "/api/diagnose/screenshot"):
                     if not self._check_api_auth():
                         return
@@ -1072,7 +1095,7 @@ class ModernWebGUI:
                             return
                         if not self._is_local_client() and action in (
                             "shutdown", "open_log_folder", "save_settings", "start_browser",
-                            "select_model", "toggle_lan_companion",
+                            "select_model", "toggle_lan_companion", "watch_fullscreen",
                         ):
                             self._send_json({"ok": False, "error": "local action required"}, HTTPStatus.FORBIDDEN)
                             return
@@ -1151,6 +1174,8 @@ class ModernWebGUI:
                         elif action == "open_log_folder":
                             log_dir = utils.sub_folder(Folder.LOG)
                             _open_folder_cross_platform(log_dir)
+                        elif action == "watch_fullscreen":
+                            gui._set_fullscreen_watch(bool(req.get("value", True)))
                         elif action == "shutdown":
                             stop_event.set()
                         else:
@@ -1207,17 +1232,19 @@ class ModernWebGUI:
         print("[MahjongCopilot] 请在窗口点击「退出」按钮或按 Ctrl+C 结束程序。\n", flush=True)
         self._app_proc = _launch_desktop_app_window(url)
 
-        from gui.watch_window import WatchWindow
+        from gui.watch_window import WatchHub, MaximizedWatchWindow
 
-        def _on_watch_closed():
-            try:
-                self.st.watch_window = False
-                self.st.save_json()
-            except Exception as exc:  # pylint: disable=broad-except
-                LOGGER.debug("persist watch_window close failed: %s", exc)
+        self._watch_hub = WatchHub(self.bm.browser)
 
-        watch = WatchWindow(self.bm.browser, self.st, on_user_close=_on_watch_closed)
-        self._watch_window = watch
+        def _on_fullscreen_exit():
+            self._watch_fullscreen_wanted = False
+
+        # The viewer is embedded into the main Web UI. No auxiliary window is
+        # created until the user explicitly clicks 「全屏观看」, which opens a
+        # normally decorated, maximized (not borderless full-screen) window.
+        fullscreen_watch = MaximizedWatchWindow(self._watch_hub, on_exit=_on_fullscreen_exit)
+        self._watch_fullscreen = fullscreen_watch
+        self._watch_window = fullscreen_watch
         last_overlay_tick = 0.0
         try:
             # 绝不因 Edge/Chrome 启动器子进程把窗口委派给主进程而误退出；
@@ -1247,20 +1274,28 @@ class ModernWebGUI:
                     active = bool(
                         getattr(self.bm.browser, "headless", False)
                         and self.bm.browser.is_running()
-                        and getattr(self.st, "watch_window", True)
+                        and getattr(self.st, "watch_embedded", True)
                     )
-                    watch.set_active(active)
-                    watch.pump()
+                    self._watch_hub.set_active(active)
+                    want_fullscreen = bool(active and self._watch_fullscreen_wanted)
+                    if not active:
+                        self._watch_fullscreen_wanted = False
+                    fullscreen_watch.set_visible(want_fullscreen)
+                    fullscreen_watch.pump()
                 except Exception as e:  # pylint: disable=broad-except
-                    LOGGER.debug("watch_window tick error: %s", e)
+                    LOGGER.debug("watch viewer tick error: %s", e)
                 self._stop_event.wait(0.05)
         except KeyboardInterrupt:
             pass
         finally:
             try:
-                watch.stop()
+                fullscreen_watch.stop()
             except Exception as e:  # pylint: disable=broad-except
-                LOGGER.debug("watch_window stop error: %s", e)
+                LOGGER.debug("fullscreen watch stop error: %s", e)
+            try:
+                self._watch_hub.stop()
+            except Exception as e:  # pylint: disable=broad-except
+                LOGGER.debug("watch hub stop error: %s", e)
             self.shutdown()
 
     def shutdown(self):

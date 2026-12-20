@@ -75,9 +75,12 @@ class Settings:
         self.gui_set_dpi:bool = self._get_value("gui_set_dpi", True, self.valid_bool)
         self.browser_width:int = self._get_value("browser_width", 1280, lambda x: 0 < x < 19999)
         self.browser_height:int = self._get_value("browser_height", 720, lambda x: 0 < x < 19999)
-        # Headless game browser + optional read-only watch window (screenshot preview)
+        # Headless game browser + optional read-only preview. ``watch_window``
+        # is the legacy popup flag kept for config compatibility; the new
+        # in-page viewer is controlled separately by ``watch_embedded``.
         self.headless_mode:bool = self._get_value("headless_mode", False, self.valid_bool)
         self.watch_window:bool = self._get_value("watch_window", True, self.valid_bool)
+        self.watch_embedded:bool = self._get_value("watch_embedded", True, self.valid_bool)
         self.ms_url:str = self._get_value("ms_url", "https://game.maj-soul.com/1/",self.valid_url)
         self.enable_chrome_ext:bool = self._get_value("enable_chrome_ext", False, self.valid_bool)
         self.mitm_port:int = self._get_value("mitm_port", 10999, self.valid_mitm_port)

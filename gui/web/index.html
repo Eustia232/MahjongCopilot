@@ -188,6 +188,9 @@
     user-select: none;
     -webkit-font-smoothing: antialiased;
   }
+  /* 根窗口不显示右侧原生滚动条（滚轮/触控板/键盘仍可正常滚动页面） */
+  html, body { scrollbar-width: none; -ms-overflow-style: none; }
+  html::-webkit-scrollbar, body::-webkit-scrollbar { width: 0; height: 0; display: none; }
   .mono { font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
 
   /* ── 原生 WebView2 无边框窗：页面内自绘一体化标题栏 ─────────────────── */
@@ -426,6 +429,43 @@
     font-size: 11px; font-weight: 700; text-transform: uppercase;
     letter-spacing: 0.9px; color: var(--muted);
   }
+
+  /* 内嵌只读旁观画面（无头运行时显示；全屏观看需用户主动点击） */
+  .watch-card { display: none; padding-bottom: 12px; }
+  .watch-card.show { display: block; }
+  .watch-head-tools { display: flex; align-items: center; gap: 7px; }
+  .watch-full-btn {
+    display: inline-flex; align-items: center; gap: 5px;
+    padding: 4px 10px; font-size: 11px; line-height: 1.3;
+  }
+  .watch-stage {
+    position: relative; width: 100%; aspect-ratio: 16 / 9;
+    background: #04060a; border: 1px solid var(--border);
+    border-radius: 10px; overflow: hidden;
+    box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .018);
+  }
+  .watch-stage canvas {
+    display: block; width: 100%; height: 100%;
+    object-fit: contain; background: #04060a;
+  }
+  .watch-placeholder {
+    position: absolute; inset: 0; display: flex; flex-direction: column;
+    align-items: center; justify-content: center; gap: 9px;
+    color: var(--muted); background: radial-gradient(circle at 50% 45%, rgba(56, 189, 248, .08), transparent 58%);
+    font-size: 11px; text-align: center; padding: 14px; pointer-events: none;
+  }
+  .watch-placeholder.hidden { display: none; }
+  .watch-wait-dot {
+    width: 8px; height: 8px; border-radius: 50%; background: var(--accent);
+    box-shadow: 0 0 0 5px var(--accent-soft);
+    animation: watch-pulse 1.4s ease-in-out infinite;
+  }
+  @keyframes watch-pulse { 50% { opacity: .38; transform: scale(.82); } }
+  .watch-foot {
+    display: flex; justify-content: space-between; gap: 10px;
+    margin-top: 7px; color: var(--muted); font-size: 10px; line-height: 1.4;
+  }
+  .watch-foot .mono { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
   /* 象牙白立体牌身容器（防深色模式隐形） */
   .tile-ivory {
@@ -991,6 +1031,28 @@
           <div id="bot-info-txt" class="mono" style="font-size:11px;color:var(--muted);margin-top:6px;">--</div>
         </section>
 
+        <!-- 无头运行时内嵌的只读旁观画面；不创建独立小窗，用户点「全屏观看」才显示全屏窗 -->
+        <section class="card watch-card" id="watch-card" aria-label="实时旁观画面">
+          <div class="card-head">
+            <span class="card-title">LIVE VIEW · 实时旁观</span>
+            <div class="watch-head-tools">
+              <span id="watch-pill" class="pill mono">WAIT</span>
+              <button type="button" class="btn btn-ghost watch-full-btn" id="watch-full-btn" onclick="requestFullscreenWatch()" title="打开最大化的只读旁观窗口，按 Esc 退出">⛶ 全屏观看</button>
+            </div>
+          </div>
+          <div class="watch-stage" id="watch-stage">
+            <canvas id="watch-canvas" width="1280" height="720" aria-label="只读游戏画面"></canvas>
+            <div class="watch-placeholder" id="watch-placeholder">
+              <span class="watch-wait-dot"></span>
+              <span id="watch-placeholder-text">等待无头画面…</span>
+            </div>
+          </div>
+          <div class="watch-foot">
+            <span>只读旁观 · 不转发鼠标 / 键盘，不会触碰游戏</span>
+            <span class="mono" id="watch-meta">等待连接</span>
+          </div>
+        </section>
+
         <section class="card">
           <div class="card-head">
             <span class="card-title">CONTROLS</span>
@@ -1149,8 +1211,8 @@
         </div>
         <div class="ctrl-row" id="row-watch">
           <div>
-            <div class="ctrl-name">无头时显示只读旁观小窗</div>
-            <div style="font-size:10px;color:var(--muted);margin-top:2px;line-height:1.5;">独立置顶小窗实时显示画面；不转发鼠标、键盘，不会触碰游戏</div>
+            <div class="ctrl-name">无头时在主窗口内嵌只读旁观</div>
+            <div style="font-size:10px;color:var(--muted);margin-top:2px;line-height:1.5;">实时画面嵌入主窗口，不自动弹小窗；点击「全屏观看」才打开最大化的只读旁观窗口（Esc 退出），不转发输入；下次启动无头时生效</div>
           </div>
           <label class="switch"><input id="s-watch" type="checkbox"><span class="slider"></span></label>
         </div>
@@ -1901,7 +1963,7 @@ function openSettingsModal() {
 
   document.getElementById('s-auto-launch').checked = !!cfg.auto_launch_browser;
   document.getElementById('s-headless').checked = !!cfg.headless_mode;
-  document.getElementById('s-watch').checked = cfg.watch_window !== false;
+document.getElementById('s-watch').checked = cfg.watch_embedded !== false;
   syncWatchRow();
   document.getElementById('s-size').value = `${cfg.browser_width}x${cfg.browser_height}`;
   document.getElementById('s-ms-url').value = cfg.ms_url || '';
@@ -1974,7 +2036,7 @@ async function saveFullSettings() {
     enable_belief_overlay: document.getElementById('s-belief-overlay').checked,
     auto_launch_browser: document.getElementById('s-auto-launch').checked,
     headless_mode: document.getElementById('s-headless').checked,
-    watch_window: document.getElementById('s-watch').checked,
+  watch_embedded: document.getElementById('s-watch').checked,
     browser_width: bw,
     browser_height: bh,
     ms_url: document.getElementById('s-ms-url').value,
@@ -2224,6 +2286,122 @@ function onLogViewScroll() {
     logFollow = false;
     updateLogButtons();
   }
+}
+
+// ── 内嵌只读旁观画面（由无头浏览器最新截图驱动） ───────────────────────────
+let watchStreamOn = false;
+let watchGeneration = 0;
+let watchTimer = null;
+let watchInFlight = false;
+
+function watchPatchPhase(message) {
+  const box = document.getElementById('watch-placeholder');
+  const text = document.getElementById('watch-placeholder-text');
+  if (box) box.classList.remove('hidden');
+  if (text) text.textContent = message || '等待无头画面…';
+}
+
+function stopWatchStream() {
+  watchStreamOn = false;
+  watchGeneration++;
+  if (watchTimer !== null) {
+    clearTimeout(watchTimer);
+    watchTimer = null;
+  }
+}
+
+function startWatchStream() {
+  if (watchStreamOn) return;
+  watchStreamOn = true;
+  const gen = ++watchGeneration;
+  watchPatchPhase('等待无头画面…');
+  setPill('watch-pill', 'WAIT', 'warn');
+  const meta = document.getElementById('watch-meta');
+  if (meta) meta.textContent = '等待连接';
+  watchPollFrame(gen);
+}
+
+async function watchPollFrame(gen) {
+  if (gen !== watchGeneration || !watchStreamOn) return;
+  if (watchInFlight) {
+    watchTimer = setTimeout(() => watchPollFrame(gen), 120);
+    return;
+  }
+  watchInFlight = true;
+  try {
+    const base = (window.MJCBridge && typeof window.MJCBridge.getApiBase === 'function')
+      ? window.MJCBridge.getApiBase() : '';
+    const headers = {};
+    const token = (window.MJCBridge && typeof window.MJCBridge.getToken === 'function')
+      ? window.MJCBridge.getToken() : '';
+    if (token) headers['X-MJC-Token'] = token;
+    const res = await fetch(base + '/api/watch/frame?t=' + Date.now(), {
+      method: 'GET', cache: 'no-store', headers,
+    });
+    if (gen !== watchGeneration || !watchStreamOn) return;
+    if (res.status === 200) {
+      const blob = await res.blob();
+      const bitmap = await createImageBitmap(blob);
+      if (gen !== watchGeneration || !watchStreamOn) {
+        bitmap.close();
+        return;
+      }
+      const canvas = document.getElementById('watch-canvas');
+      const w = bitmap.width;
+      const h = bitmap.height;
+      if (canvas.width !== w || canvas.height !== h) {
+        canvas.width = w;
+        canvas.height = h;
+      }
+      const stage = document.getElementById('watch-stage');
+      if (stage) stage.style.aspectRatio = w + ' / ' + h;
+      const ctx = canvas.getContext('2d');
+      ctx.clearRect(0, 0, w, h);
+      ctx.drawImage(bitmap, 0, 0);
+      bitmap.close();
+      document.getElementById('watch-placeholder').classList.add('hidden');
+      setPill('watch-pill', 'LIVE', 'ok');
+      const meta = document.getElementById('watch-meta');
+      if (meta) meta.textContent = w + '×' + h + ' · 只读';
+    } else if (res.status === 204) {
+      watchPatchPhase('等待无头画面…');
+      setPill('watch-pill', 'WAIT', 'warn');
+      const meta = document.getElementById('watch-meta');
+      if (meta) meta.textContent = '已连接 · 等待首帧';
+    } else if (res.status === 401 || res.status === 403) {
+      watchPatchPhase('旁观看板需要本机访问或 PIN 配对');
+      setPill('watch-pill', 'AUTH', 'err');
+    } else {
+      watchPatchPhase('暂时无法获取旁观画面，正在重试…');
+      setPill('watch-pill', 'WAIT', 'warn');
+    }
+  } catch (_) {
+    if (gen === watchGeneration && watchStreamOn) {
+      watchPatchPhase('旁观画面连接中断，正在重试…');
+      setPill('watch-pill', 'WAIT', 'warn');
+    }
+  } finally {
+    watchInFlight = false;
+    if (gen === watchGeneration && watchStreamOn) {
+      watchTimer = setTimeout(() => watchPollFrame(gen), 160);
+    }
+  }
+}
+
+async function requestFullscreenWatch() {
+  const res = await sendAction('watch_fullscreen', { value: true });
+  if (res && res.ok) showToast('已打开最大化旁观窗口 · 按 Esc 退出');
+  else if (res) showToast(res.error || '无法打开全屏观看', true);
+}
+
+function syncEmbeddedWatch(st, cfg) {
+  const shouldShow = !!(
+    st.browser_running && st.browser_headless && cfg.watch_embedded !== false
+  );
+  const card = document.getElementById('watch-card');
+  if (card) card.classList.toggle('show', shouldShow);
+  if (shouldShow && !watchStreamOn) startWatchStream();
+  else if (!shouldShow && watchStreamOn) stopWatchStream();
 }
 
 // ── 原生无边框 WebView2 壳：自绘标题栏窗口控制 ────────────────────────────
@@ -2517,6 +2695,9 @@ function renderState(data) {
   document.getElementById('sw-belief-overlay').checked = !!cfg.enable_belief_overlay;
   document.getElementById('sw-auto').checked = !!cfg.enable_automation;
   document.getElementById('sw-join').checked = !!cfg.auto_join_game;
+
+  // 无头运行时把只读旁观画面嵌入本页；不自动创建独立窗口
+  syncEmbeddedWatch(st, cfg);
 
   // 本机 PIN 展示
   const pinCard = document.getElementById('lan-pin-card');
