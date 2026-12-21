@@ -107,6 +107,8 @@ class QuickStopTests(unittest.TestCase):
         self.assertFalse(bm.pending_browser_shutdown)
         self.assertTrue(bm.browser.is_running())
 
+        bm.lobby_flow_id = "pw-lobby"
+        bm.game_flow_id = "pw-game"
         complete_game()  # game 3 reaches target
         self.assertEqual(bm.browser.stop_calls, [True])
         self.assertFalse(bm.browser.is_running())
@@ -117,8 +119,11 @@ class QuickStopTests(unittest.TestCase):
         self.assertFalse(bm.st.auto_join_game)
         s = bm.get_quick_stop_status()
         self.assertFalse(s["active"])
-        self.assertTrue(s["triggered"])
-        self.assertEqual(s["reason"], "games_reached")
+        self.assertFalse(s["triggered"])
+        self.assertEqual(s["reason"], "")
+        self.assertIsNone(bm.lobby_flow_id)
+        self.assertIsNone(bm.game_flow_id)
+        self.assertIsNone(bm.get_game_client_type())
 
     def test_updating_limit_while_running_rearms_from_zero(self):
         bm = _new_manager(mode="games", games=2, running=True)

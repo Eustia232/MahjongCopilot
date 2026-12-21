@@ -811,8 +811,12 @@ class BotManager:
                 LOGGER.debug("automation.stop_previous after game end failed: %s", e)
             if self.browser.is_running():
                 self.browser.stop(True)
-            with self._quick_stop_lock:
-                self._quick_stop_active = False
+            # Automatic shutdown must release the same page-bound lobby/game
+            # flow ids and quick-stop runtime as an explicit close; otherwise
+            # the native start_browser guard mistakes the closed session for a
+            # legacy external PROXY client and refuses the next run.
+            self._reset_runtime_after_browser_stop()
+            self._clear_quick_stop_runtime()
             
     
     def _update_overlay_conditions_met(self) -> bool:
