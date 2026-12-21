@@ -19,6 +19,7 @@ DEFAULT_SETTING_FILE = 'settings.json'
 UI_THEME_WHITELIST: frozenset[str] = frozenset({"linear", "wa", "native"})
 UI_COLOR_MODE_WHITELIST: frozenset[str] = frozenset({"dark", "light", "auto"})
 QUICK_STOP_MODES: frozenset[str] = frozenset({"off", "games", "minutes"})
+BROWSER_WS_CAPTURE_MODES: frozenset[str] = frozenset({"playwright", "mitm"})
 
 DEFAULT_UI_THEME: str = "linear"
 DEFAULT_UI_COLOR_MODE: str = "dark"
@@ -82,6 +83,15 @@ class Settings:
         self.headless_mode:bool = self._get_value("headless_mode", False, self.valid_bool)
         self.watch_window:bool = self._get_value("watch_window", True, self.valid_bool)
         self.watch_embedded:bool = self._get_value("watch_embedded", True, self.valid_bool)
+        # How game WebSocket frames reach the bot.  "playwright" launches the
+        # game browser direct (no MITM proxy) and observes frames via the
+        # Playwright WebSocket events; "mitm" keeps the legacy proxy path.
+        self.browser_ws_capture:str = self._get_value(
+            "browser_ws_capture", "playwright",
+            lambda x: x in BROWSER_WS_CAPTURE_MODES)
+        # Prefer installed Edge/Chrome with --headless=new and hardware GPU
+        # instead of bundled Chromium's old headless SwiftShader renderer.
+        self.hardware_headless:bool = self._get_value("hardware_headless", True, self.valid_bool)
         self.ms_url:str = self._get_value("ms_url", "https://game.maj-soul.com/1/",self.valid_url)
         self.enable_chrome_ext:bool = self._get_value("enable_chrome_ext", False, self.valid_bool)
         self.mitm_port:int = self._get_value("mitm_port", 10999, self.valid_mitm_port)

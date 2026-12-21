@@ -5,7 +5,6 @@ import queue
 import json
 import time
 from pathlib import Path
-from dataclasses import dataclass
 from urllib.parse import urlparse, parse_qs
 from mitmproxy.http import HTTPFlow, Response
 from mitmproxy import options
@@ -13,6 +12,7 @@ from mitmproxy.tools.dump import DumpMaster
 import common.utils as utils
 from common.utils import Folder
 from common.log_helper import LOGGER
+from common.ws_bus import WsType, WSMessage
 
 def _mask_proxy_for_log(value: str) -> str:
     """脱敏上游代理中的 user:pass@ 认证段，避免启动日志泄露凭据。"""
@@ -29,20 +29,6 @@ def _mask_proxy_for_log(value: str) -> str:
     except ValueError:
         return "***"
 
-
-class WsType:
-    """ websocket msg type"""
-    START = 1
-    END = 2
-    MESSAGE = 3
-
-@dataclass
-class WSMessage:        
-    """ Websocket message"""
-    flow_id:str
-    timestamp:float = None
-    content:bytes = None
-    type:int = WsType.MESSAGE
 
 class WSDataInterceptor:
     """ mitm websocket addon that intercepts data"""

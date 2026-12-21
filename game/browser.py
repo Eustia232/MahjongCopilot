@@ -4,6 +4,7 @@ import time
 import threading
 import queue
 import os
+import uuid
 
 from io import BytesIO
 from playwright._impl._errors import TargetClosedError
@@ -11,6 +12,7 @@ from playwright.sync_api import sync_playwright, BrowserContext, Page
 from common import utils
 from common.utils import Folder, list_children
 from common.log_helper import LOGGER
+from common.ws_bus import WsType, WSMessage
 
 # ---------------------------------------------------------------------------
 # 局内悬浮层双模调色板注册表（集中定义，杜绝魔数与散落色值）
@@ -99,6 +101,15 @@ class GameBrowser:
         self._action_queue = queue.Queue()       # thread safe queue for actions
         self._stop_event = threading.Event()    # set this event to stop processing actions
         self._browser_thread = None
+        # Direct Playwright WebSocket capture (no MITM in the browser path).
+        # Kept across init_vars(): lifecycle events live in this queue until
+        # BotManager consumes them on its own thread.
+        self._ws_queue = queue.Queue()
+        self._ws_stats_lock = threading.Lock()
+        self._ws_direct_capture = False
+        self._ws_stats = {}
+        self._ws_open_flows = set()
+        self._reset_ws_stats(False)
 
         self.init_vars()
 
@@ -107,6 +118,7 @@ class GameBrowser:
         self.context:BrowserContext = None
         self.page:Page = None        # playwright page, only used by thread
         self.headless:bool = False   # True while launched in headless mode
+        self._ws_direct_active:bool = False
 
         # for tracking page info
         self._page_title:str = None
@@ -123,7 +135,7 @@ class GameBrowser:
         self.stop()
 
     def start(self, url:str, proxy:str=None, width:int=None, height:int=None, enable_chrome_ext:bool=False,
-              headless:bool=False):
+              headless:bool=False, capture_ws:bool=False, hardware_headless:bool=True):
         """ Launch the browser in a thread, and start processing action queue
         params:
             url(str): url of the page to open upon browser launch
@@ -131,6 +143,10 @@ class GameBrowser:
             width, height: viewport width and height
             enable_ext: True to enable chrome extensions
             headless: run Chromium without a visible browser window
+            capture_ws: capture WebSocket frames directly with Playwright
+                (intended for direct, proxy-less browser mode)
+            hardware_headless: when headless is requested, prefer installed
+                Edge with ``--headless=new`` so WebGL uses the real GPU
         """
         # using thread here to avoid playwright sync api not usable in async context (textual) issue
         if self.is_running():
@@ -141,18 +157,127 @@ class GameBrowser:
         if height is not None:
             self.height = height
         self._clear_action_queue()
+        self._clear_ws_queue()
+        self._reset_ws_stats(bool(capture_ws))
         self._stop_event.clear()
         self.headless = bool(headless)
         self._browser_thread = threading.Thread(
             target=self._run_browser_and_action_queue,
-            args=(url, proxy, enable_chrome_ext, self.headless),
+            args=(url, proxy, enable_chrome_ext, self.headless, bool(capture_ws),
+                  bool(hardware_headless)),
             name="BrowserThread",
             daemon=True)
         self._browser_thread.start()
 
+    # ------------------------------------------------------------------ WS bus
+    def _clear_ws_queue(self):
+        while True:
+            try:
+                self._ws_queue.get_nowait()
+            except queue.Empty:
+                return
+
+    @staticmethod
+    def _find_hardware_browser():
+        """Locate an installed Chromium browser that supports new headless."""
+        env_path = os.environ.get("MJC_BROWSER_PATH", "").strip('" ')
+        if env_path and os.path.isfile(env_path):
+            return env_path
+        candidates = []
+        if os.name == "nt":
+            for root in (os.environ.get("PROGRAMFILES(X86)"),
+                         os.environ.get("PROGRAMFILES"),
+                         os.environ.get("LOCALAPPDATA")):
+                if not root:
+                    continue
+                candidates.extend([
+                    os.path.join(root, "Microsoft", "Edge", "Application", "msedge.exe"),
+                    os.path.join(root, "Google", "Chrome", "Application", "chrome.exe"),
+                ])
+        for path in candidates:
+            if os.path.isfile(path):
+                return path
+        return None
+
+    def _reset_ws_stats(self, direct:bool):
+        with self._ws_stats_lock:
+            self._ws_open_flows.clear()
+            self._ws_stats = {
+                "started": 0,
+                "recv_frames": 0,
+                "sent_frames": 0,
+                "recv_bytes": 0,
+                "sent_bytes": 0,
+                "ended": 0,
+                "last_frame_at": None,
+                "direct": bool(direct),
+            }
+
+    def get_ws_message(self):
+        """Return one raw WebSocket event queued by the direct adapter, or None."""
+        try:
+            return self._ws_queue.get_nowait()
+        except queue.Empty:
+            return None
+
+    def get_ws_capture_stats(self) -> dict:
+        """Small diagnostics snapshot for startup/capture verification."""
+        with self._ws_stats_lock:
+            data = dict(self._ws_stats)
+            data["active"] = bool(getattr(self, "_ws_direct_active", False))
+            data["open_flows"] = len(self._ws_open_flows)
+        return data
+
+    def _on_direct_websocket(self, ws):
+        """Translate a Playwright WebSocket into the BotManager event bus."""
+        if not self._ws_direct_capture:
+            return
+        flow_id = f"pw-{uuid.uuid4()}"
+        with self._ws_stats_lock:
+            self._ws_stats["started"] += 1
+            self._ws_open_flows.add(flow_id)
+        self._ws_queue.put(WSMessage(flow_id, time.time(), None, WsType.START))
+        LOGGER.debug("Direct Playwright WebSocket started: %s (flow=%s)", ws.url, flow_id)
+
+        def enqueue_payload(direction:str, payload):
+            if not self._ws_direct_capture:
+                return
+            try:
+                if isinstance(payload, str):
+                    content = payload.encode("utf-8")
+                elif isinstance(payload, (bytes, bytearray, memoryview)):
+                    content = bytes(payload)
+                else:
+                    return
+                now = time.time()
+                with self._ws_stats_lock:
+                    key = "recv" if direction == "recv" else "sent"
+                    self._ws_stats[f"{key}_frames"] += 1
+                    self._ws_stats[f"{key}_bytes"] += len(content)
+                    self._ws_stats["last_frame_at"] = now
+                self._ws_queue.put(WSMessage(flow_id, now, content, WsType.MESSAGE))
+            except Exception as exc:  # pylint: disable=broad-except
+                LOGGER.debug("Direct WS frame enqueue failed: %s", exc)
+
+        def on_close(_ws=None):
+            with self._ws_stats_lock:
+                was_open = flow_id in self._ws_open_flows
+                self._ws_open_flows.discard(flow_id)
+                if was_open:
+                    self._ws_stats["ended"] += 1
+            if was_open and self._ws_direct_capture:
+                self._ws_queue.put(WSMessage(flow_id, time.time(), None, WsType.END))
+                LOGGER.debug("Direct Playwright WebSocket ended: %s (flow=%s)", ws.url, flow_id)
+
+        ws.on("framereceived", lambda payload: enqueue_payload("recv", payload))
+        ws.on("framesent", lambda payload: enqueue_payload("sent", payload))
+        ws.on("close", on_close)
+        ws.on("socketerror", lambda err: LOGGER.debug("Direct Playwright WebSocket error: %s", err))
+
 
     def _run_browser_and_action_queue(self, url:str, proxy:str, enable_chrome_ext:bool=False,
-                                       headless:bool=False):
+                                       headless:bool=False, capture_ws:bool=False,
+                                       hardware_headless:bool=True):
         """ run browser and keep processing action queue (blocking)"""
         
         if proxy:
@@ -181,8 +306,28 @@ class GameBrowser:
             "--disable-renderer-backgrounding",
             "--no-pings",
         ]
-        LOGGER.info('Starting Chromium, viewport=%dx%d, proxy=%s, headless=%s',
-                    self.width, self.height, proxy, headless)
+        launch_kwargs = {}
+        launch_args = list(stealth_args)
+        effective_headless = bool(headless)
+        hardware_edge = None
+        if headless and hardware_headless:
+            hardware_edge = self._find_hardware_browser()
+            if hardware_edge:
+                # Do not let Playwright add its old ``--headless`` switch,
+                # which forces SwiftShader on this bundled Chromium.  Edge's
+                # new headless keeps D3D11 hardware WebGL and real page
+                # screenshots while still showing no browser window.
+                launch_kwargs["executable_path"] = hardware_edge
+                effective_headless = False
+                launch_args = [
+                    "--headless=new", "--enable-gpu", "--ignore-gpu-blocklist",
+                    "--use-angle=d3d11",
+                ] + launch_args
+                LOGGER.info("Using installed browser for hardware-accelerated new headless: %s", hardware_edge)
+            else:
+                LOGGER.warning("No installed Edge/Chrome found for hardware headless; falling back to bundled Chromium")
+        LOGGER.info('Starting Chromium, viewport=%dx%d, proxy=%s, headless=%s, hardware_headless=%s',
+                    self.width, self.height, proxy, headless, bool(hardware_edge))
         with sync_playwright() as playwright:
             if enable_chrome_ext:
                 try:
@@ -190,15 +335,16 @@ class GameBrowser:
                     chromium = playwright.chromium
                     self.context = chromium.launch_persistent_context(
                         user_data_dir=utils.sub_folder(Folder.BROWSER_DATA),
-                        headless=headless,
+                        headless=effective_headless,
                         viewport={'width': self.width, 'height': self.height},
                         proxy=proxy_object,
                         ignore_https_errors=True,
                         ignore_default_args=["--enable-automation"],
-                        args=stealth_args + [
+                        args=launch_args + [
                             disable_extensions_except_args,
                             load_extension_args
-                        ]
+                        ],
+                        **launch_kwargs
                     )
                 except Exception as e:
                     LOGGER.error('Error launching the browser: %s', e, exc_info=True)
@@ -209,12 +355,13 @@ class GameBrowser:
                     chromium = playwright.chromium
                     self.context = chromium.launch_persistent_context(
                         user_data_dir=utils.sub_folder(Folder.BROWSER_DATA),
-                        headless=headless,
+                        headless=effective_headless,
                         viewport={'width': self.width, 'height': self.height},
                         proxy=proxy_object,
                         ignore_https_errors=True,
                         ignore_default_args=["--enable-automation"],
-                        args=stealth_args
+                        args=launch_args,
+                        **launch_kwargs
                     )
                 except Exception as e:
                     LOGGER.error('Error launching the browser: %s', e, exc_info=True)
@@ -222,6 +369,13 @@ class GameBrowser:
 
             try:
                 self.page = self.context.new_page()
+                self._ws_direct_capture = bool(capture_ws)
+                self._ws_direct_active = bool(capture_ws)
+                if capture_ws:
+                    # Must be attached before navigation to see sockets opened
+                    # by the initial page bundle.
+                    self.page.on("websocket", self._on_direct_websocket)
+                    LOGGER.info("Direct Playwright WebSocket capture enabled (no MITM proxy for browser)")
                 self.page.goto(url)
                 # launch_persistent_context opens with an initial about:blank tab;
                 # close it so only the game page remains.
@@ -257,7 +411,16 @@ class GameBrowser:
                     action()
                     # LOGGER.debug("Browser action %s",str(action))
                 except queue.Empty:
-                    time.sleep(0.002)
+                    if capture_ws and self.page is not None:
+                        # Sync Playwright callbacks are dispatched while the
+                        # API pumps its event loop. wait_for_timeout also keeps
+                        # latency low (about 8ms) without a busy spin.
+                        try:
+                            self.page.wait_for_timeout(8)
+                        except Exception:
+                            time.sleep(0.004)
+                    else:
+                        time.sleep(0.002)
                 except Exception as e:
                     LOGGER.error('Error processing action: %s', e, exc_info=True)
 
@@ -274,6 +437,8 @@ class GameBrowser:
             except Exception as e:
                 LOGGER.error('Error closing browser: %s', e ,exc_info=True)
             self.init_vars()
+            with self._ws_stats_lock:
+                self._ws_open_flows.clear()
         return
 
     def _clear_action_queue(self):
@@ -288,6 +453,8 @@ class GameBrowser:
         """ Shutdown browser thread"""
         if self.is_running():
             self._stop_event.set()
+            self._ws_direct_capture = False
+            self._ws_direct_active = False
             if join_thread:
                 self._browser_thread.join()
             self._browser_thread = None

@@ -1248,12 +1248,29 @@
           </div>
           <label class="switch"><input id="s-headless" type="checkbox" onchange="syncWatchRow()"><span class="slider"></span></label>
         </div>
+        <div class="ctrl-row">
+          <div>
+            <div class="ctrl-name">无头模式硬件加速（推荐）</div>
+            <div style="font-size:10px;color:var(--muted);margin-top:2px;line-height:1.5;">优先用本机 Edge/Chrome 的新无头模式与显卡渲染，避免内置 Chromium 软件模拟显卡导致加载很慢；找不到本机浏览器或出现兼容问题时关闭此项回退</div>
+          </div>
+          <label class="switch"><input id="s-hardware-headless" type="checkbox"><span class="slider"></span></label>
+        </div>
         <div class="ctrl-row" id="row-watch">
           <div>
             <div class="ctrl-name">无头时在主窗口内嵌只读旁观</div>
             <div style="font-size:10px;color:var(--muted);margin-top:2px;line-height:1.5;">实时画面嵌入主窗口，不自动弹小窗；点击「全屏观看」才打开最大化的只读旁观窗口（Esc 退出），不转发输入；下次启动无头时生效</div>
           </div>
           <label class="switch"><input id="s-watch" type="checkbox"><span class="slider"></span></label>
+        </div>
+        <div class="ctrl-row">
+          <div>
+            <div class="ctrl-name">雀魂浏览器连接方式</div>
+            <div style="font-size:10px;color:var(--muted);margin-top:2px;line-height:1.5;">Playwright 直连：不经过本地代理，加载更快（推荐）；MITM 代理兼容：旧链路，遇到连接异常时可回退。下次启动雀魂浏览器时生效</div>
+          </div>
+          <select id="s-ws-capture" style="width:210px;padding:6px 8px;border-radius:6px;background:var(--input-bg);color:var(--text);border:1px solid var(--border);">
+            <option value="playwright">Playwright 直连（推荐）</option>
+            <option value="mitm">MITM 代理兼容</option>
+          </select>
         </div>
         <div class="form-grid">
           <div class="field">
@@ -2013,7 +2030,9 @@ function openSettingsModal() {
 
   document.getElementById('s-auto-launch').checked = !!cfg.auto_launch_browser;
   document.getElementById('s-headless').checked = !!cfg.headless_mode;
+  document.getElementById('s-hardware-headless').checked = cfg.hardware_headless !== false;
 document.getElementById('s-watch').checked = cfg.watch_embedded !== false;
+  document.getElementById('s-ws-capture').value = cfg.browser_ws_capture || 'playwright';
   syncWatchRow();
   document.getElementById('s-size').value = `${cfg.browser_width}x${cfg.browser_height}`;
   document.getElementById('s-ms-url').value = cfg.ms_url || '';
@@ -2103,7 +2122,9 @@ async function saveFullSettings(auto = true) {
     enable_belief_overlay: document.getElementById('s-belief-overlay').checked,
     auto_launch_browser: document.getElementById('s-auto-launch').checked,
     headless_mode: document.getElementById('s-headless').checked,
+    hardware_headless: document.getElementById('s-hardware-headless').checked,
   watch_embedded: document.getElementById('s-watch').checked,
+    browser_ws_capture: document.getElementById('s-ws-capture').value,
     browser_width: bw,
     browser_height: bh,
     ms_url: document.getElementById('s-ms-url').value,

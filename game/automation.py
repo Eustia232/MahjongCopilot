@@ -800,6 +800,11 @@ class Automation:
         if self.ui_state != UiState.IN_GAME:
             self.stop_previous()
             self.ui_state = UiState.NOT_RUNNING
+
+    def reset_after_disconnect(self):
+        """Forget the dead page's visual state after an immediate browser stop."""
+        self.stop_previous()
+        self.ui_state = UiState.NOT_RUNNING
    
     def automate_end_game(self):
         """Automate Game end go back to menu"""  

@@ -152,6 +152,10 @@ class BotManager:
                 "effective_autojoin": self._effective_autojoin_enabled(),
                 "automation_owners": sorted(self._force_automation_owners),
                 "autojoin_owners": sorted(self._force_autojoin_owners),
+                "browser_ws_capture": (
+                    self.browser.get_ws_capture_stats()
+                    if hasattr(self.browser, "get_ws_capture_stats") else {}
+                ),
             }
 
     def start(self):
@@ -241,12 +245,35 @@ class BotManager:
     def start_browser(self):
         """ Start the browser thread, open browser window """
         ms_url = self.st.ms_url
-        proxy = self.mitm_server.proxy_str
+        direct_ws = self._direct_ws_capture_enabled()
+        proxy = None if direct_ws else self.mitm_server.proxy_str
+        LOGGER.info(
+            "Starting browser transport: ws_capture=%s proxy=%s",
+            "playwright-direct" if direct_ws else "mitm-proxy",
+            "none" if direct_ws else proxy,
+        )
         self.browser.start(
             ms_url, proxy, self.st.browser_width, self.st.browser_height, self.st.enable_chrome_ext,
             headless=bool(getattr(self.st, "headless_mode", False)),
+            capture_ws=direct_ws,
+            hardware_headless=bool(getattr(self.st, "hardware_headless", True)),
         )
         self._arm_quick_stop("browser_start")
+
+    def _direct_ws_capture_enabled(self) -> bool:
+        """Use Playwright's own WebSocket events when browser traffic can go direct.
+
+        Chrome extensions and the legacy external-client proxy injection path
+        keep the MITM browser proxy; the persisted setting can also force MITM.
+        """
+        mode = getattr(self.st, "browser_ws_capture", "playwright")
+        if mode != "playwright":
+            return False
+        if bool(getattr(self.st, "enable_chrome_ext", False)):
+            return False
+        if bool(getattr(self.st, "enable_proxinject", False)):
+            return False
+        return True
 
     def _clear_quick_stop_runtime(self):
         with self._quick_stop_lock:
@@ -384,10 +411,7 @@ class BotManager:
             if self.browser.is_running():
                 self.browser.stop(True)
             self.release_all_session_forces()
-            try:
-                self.automation.stop_previous()
-            except Exception:  # pylint: disable=broad-except
-                pass
+            self._reset_runtime_after_browser_stop()
             self._clear_quick_stop_runtime()
 
     def cancel_browser_shutdown(self):
@@ -400,11 +424,22 @@ class BotManager:
         if self.browser.is_running():
             self.browser.stop(True)
         self.release_all_session_forces()
+        self._reset_runtime_after_browser_stop()
+        self._clear_quick_stop_runtime()
+
+    def _reset_runtime_after_browser_stop(self):
+        """Clear page-bound state even when WebSocket close callbacks are lost."""
+        self.game_state = None
+        self.game_flow_id = None
+        self.lobby_flow_id = None
         try:
-            self.automation.stop_previous()
+            reset = getattr(self.automation, "reset_after_disconnect", None)
+            if reset is not None:
+                reset()
+            else:
+                self.automation.stop_previous()
         except Exception:  # pylint: disable=broad-except
             pass
-        self._clear_quick_stop_runtime()
 
     def is_browser_zoom_off(self):
         """ check browser zoom level, return true if zoomlevel is not 1"""
@@ -543,7 +578,11 @@ class BotManager:
                 # keep processing majsoul game messages forwarded from mitm server
                 self._loop_pre_msg()
                 try:                    
-                    msg = self.mitm_server.get_message()
+                    # Direct capture and the legacy MITM interceptor share the
+                    # same WSMessage bus.  Prefer direct events when present.
+                    msg = self.browser.get_ws_message() if self.browser is not None else None
+                    if msg is None:
+                        msg = self.mitm_server.get_message()
                     self._process_msg(msg)                                  
                 except queue.Empty:
                     time.sleep(0.002)

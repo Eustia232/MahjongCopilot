@@ -237,6 +237,20 @@ class QuickStopTests(unittest.TestCase):
         self.assertFalse(automation.can_automate())
         self.assertFalse(automation.autojoin_enabled())
 
+    def test_force_stop_clears_page_bound_state_even_without_ws_close(self):
+        bm = _new_manager(mode="games", games=1, running=True)
+        bm._arm_quick_stop()
+        bm.game_state = SimpleNamespace(is_round_started=True, is_game_ended=False)
+        bm.game_flow_id = "pw-dead"
+        bm.lobby_flow_id = "pw-lobby"
+        bm.force_shutdown_browser()
+        self.assertIsNone(bm.game_state)
+        self.assertIsNone(bm.game_flow_id)
+        self.assertIsNone(bm.lobby_flow_id)
+        self.assertFalse(bm.get_quick_stop_status()["active"])
+        self.assertFalse(bm.is_automation_forced())
+        self.assertFalse(bm.st.enable_automation)
+
     def test_off_mode_and_settings_validation(self):
         bm = _new_manager(mode="off", running=True)
         bm._arm_quick_stop()

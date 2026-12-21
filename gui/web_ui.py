@@ -31,6 +31,7 @@ from common.mj_helper import GameInfo, MJAI_AKA_DORAS, MJAI_TILES_34, MjaiType
 from common.scheduler import PlanValidationError as _SchedulePlanError
 from common.scheduler import normalize_plans as _normalize_schedule_plans
 from common.settings import (
+    BROWSER_WS_CAPTURE_MODES,
     DEFAULT_UI_COLOR_MODE,
     DEFAULT_UI_THEME,
     Settings,
@@ -551,6 +552,8 @@ def _snapshot(
             "headless_mode": bool(getattr(st, "headless_mode", False)),
             "watch_window": bool(getattr(st, "watch_window", True)),
             "watch_embedded": bool(getattr(st, "watch_embedded", True)),
+            "browser_ws_capture": str(getattr(st, "browser_ws_capture", "playwright")),
+            "hardware_headless": bool(getattr(st, "hardware_headless", True)),
             "ms_url": str(st.ms_url),
             "enable_chrome_ext": bool(st.enable_chrome_ext),
             "mitm_port": int(st.mitm_port),
@@ -648,7 +651,8 @@ def _snapshot(
 BOOL_FIELDS = set("""auto_launch_browser enable_chrome_ext enable_proxinject ui_show_tooltips
 enable_belief_radar enable_belief_overlay overlay_follow_theme enable_lan_companion auto_idle_move
 auto_random_move auto_dahai_drag clear_mjapi_secret clear_akagi_ot_apikey schedule_enabled
-headless_mode watch_window watch_embedded ai_randomize_enabled quick_stop_finish_game""".split())
+headless_mode watch_window watch_embedded ai_randomize_enabled quick_stop_finish_game
+hardware_headless""".split())
 INT_RANGES = {"browser_width": (320, 7680), "browser_height": (240, 4320), "mitm_port": (1000, 65535),
               "ai_randomize_level": (1, 5), "auto_join_level": (0, 4),
               "quick_stop_games": (1, 999), "quick_stop_minutes": (1, 1440)}
@@ -657,7 +661,8 @@ FLOAT_RANGES = {"auto_reply_emoji_rate": (0, 1), "delay_random_lower": (0, math.
                 }
 ENUM_FIELDS = {"ui_theme": UI_THEME_WHITELIST, "ui_color_mode": UI_COLOR_MODE_WHITELIST,
                "model_type": MODEL_TYPE_STRINGS, "language": LAN_OPTIONS, "auto_join_mode": GAME_MODES,
-               "quick_stop_mode": QUICK_STOP_MODES}
+               "quick_stop_mode": QUICK_STOP_MODES,
+               "browser_ws_capture": BROWSER_WS_CAPTURE_MODES}
 BOT_FIELDS = set("""model_type model_file model_file_3p akagi_ot_url akagi_ot_apikey mjapi_url
 mjapi_user mjapi_secret mjapi_model_select""".split())
 
