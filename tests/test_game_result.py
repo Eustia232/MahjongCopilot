@@ -47,12 +47,12 @@ class GameResultTrackerTests(unittest.TestCase):
 
     def _finish(self, *, screenshot=b"\x89PNG\r\n\x1a\nfake", seat=2):
         self.tracker.observe(end_msg([
-            {"seat": 1, "totalPoint": 41000, "partPoint1": 0, "partPoint2": 0,
+            {"seat": 1, "totalPoint": 31000, "partPoint1": 41000, "partPoint2": 0,
              "gradingScore": 80, "gold": 10},
-            {"seat": 3, "totalPoint": 8000, "gradingScore": -100, "gold": 0},
-            {"seat": 2, "totalPoint": 30000, "partPoint1": 5, "partPoint2": 6,
+            {"seat": 3, "totalPoint": -2000, "partPoint1": 8000, "gradingScore": -100, "gold": 0},
+            {"seat": 2, "totalPoint": 0, "partPoint1": 30000, "partPoint2": 6,
              "gradingScore": 42, "gold": 5},
-            {"seat": 0, "totalPoint": 21000, "gradingScore": -22, "gold": 0},
+            {"seat": 0, "totalPoint": 11000, "partPoint1": 21000, "gradingScore": -22, "gold": 0},
         ]))
         self.tracker.observe(reward_v2())
         return self.tracker.finalize(seat=seat, game_flow_id="pw-game", screenshot=screenshot)
@@ -61,8 +61,11 @@ class GameResultTrackerTests(unittest.TestCase):
         rec = self._finish()
         self.assertEqual(rec["schema"], "mjc.game_result.v1")
         self.assertEqual([p["rank"] for p in rec["players"]], [1, 2, 3, 4])
-        self.assertEqual([p["total_point"] for p in rec["players"]],
+        self.assertEqual([p["final_score"] for p in rec["players"]],
                          [41000, 30000, 21000, 8000])
+        # Internal zero-sum adjustment is retained only as raw detail.
+        self.assertEqual([p["total_point"] for p in rec["players"]],
+                         [31000, 0, 11000, -2000])
         me = rec["self"]
         self.assertEqual((me["seat"], me["rank"], me["final_score"]), (2, 2, 30000))
         self.assertEqual(me["rank_pt_delta"], 42)       # gradingScore PT delta
@@ -84,6 +87,25 @@ class GameResultTrackerTests(unittest.TestCase):
         self.assertTrue(me["level_changed"])
         self.assertEqual(me["level_score_delta"], -2960)  # raw arithmetic, not PT!
         self.assertEqual(me["rank_pt_delta"], 75)
+
+    def test_real_shape_uses_official_part_point_not_negative_internal_total(self):
+        # Exact shape observed in the 2026-12-22 16:22 game. Official list:
+        # 39100 / 30100 / 26700 / 4100. totalPoint values sum to zero and are
+        # internal settlement adjustments, not table scores.
+        self.tracker.observe(end_msg([
+            {"seat": 2, "totalPoint": 29100, "partPoint1": 39100, "gradingScore": 50},
+            {"seat": 0, "totalPoint": 10100, "partPoint1": 30100, "gradingScore": 21},
+            {"seat": 1, "totalPoint": -3300, "partPoint1": 26700, "gradingScore": -3},
+            {"seat": 3, "totalPoint": -35900, "partPoint1": 4100, "gradingScore": -65},
+        ]))
+        rec = self.tracker.finalize(seat=3, screenshot=None)
+        self.assertEqual([p["final_score"] for p in rec["players"]],
+                         [39100, 30100, 26700, 4100])
+        self.assertEqual(rec["self"]["final_score"], 4100)
+        self.assertEqual(rec["self"]["rank"], 4)
+        self.assertEqual(rec["self"]["rank_pt_delta"], -65)
+        self.assertEqual([p["total_point"] for p in rec["players"]],
+                         [29100, 10100, -3300, -35900])
 
     def test_missing_grading_score_falls_back_to_level_delta(self):
         self.tracker.observe(end_msg([{"seat": 0, "totalPoint": 25000}]))

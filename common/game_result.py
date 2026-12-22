@@ -61,11 +61,19 @@ def _players_from_end_result(data: Any) -> list[dict]:
     for item in raw_players:
         seat = _int(_get(item, "seat"))
         total = _int(_get(item, "totalPoint", "total_point"))
-        if seat is None or total is None:
+        # In the real Majsoul settlement payload ``totalPoint`` is a zero-sum
+        # internal adjustment (values like -35900), NOT the final table score
+        # shown to players.  ``partPoint1`` carries the official final points
+        # (e.g. 4100 in that same game).  Keep both, but always rank/display
+        # using the official value.
+        official = _int(_get(item, "partPoint1", "part_point_1"))
+        final_score = official if official is not None else total
+        if seat is None or final_score is None:
             continue
         players.append({
             "seat": seat,
-            "total_point": total,
+            "final_score": final_score,
+            "total_point": total if total is not None else 0,
             "part_point_1": _int(_get(item, "partPoint1", "part_point_1")),
             "part_point_2": _int(_get(item, "partPoint2", "part_point_2")),
             "grading_score": _int(_get(item, "gradingScore", "grading_score")),
@@ -175,7 +183,7 @@ class GameResultTracker:
             if not players:
                 # Protocol settlement was not observed; never fabricate a result.
                 return None
-            ordered = sorted(players, key=lambda p: (-p["total_point"], p["seat"]))
+            ordered = sorted(players, key=lambda p: (-p["final_score"], p["seat"]))
             for index, item in enumerate(ordered):
                 item["rank"] = index + 1
             by_seat = {p["seat"]: p for p in ordered}
@@ -199,7 +207,7 @@ class GameResultTracker:
                 "self": {
                     "seat": self_entry["seat"] if self_entry else seat,
                     "rank": self_entry["rank"] if self_entry else None,
-                    "final_score": self_entry["total_point"] if self_entry else None,
+                    "final_score": self_entry["final_score"] if self_entry else None,
                     "rank_pt_delta": rank_pt_delta,
                     "grading_score": grading,
                     "level_score_delta": level_delta,
