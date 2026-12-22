@@ -1560,6 +1560,7 @@ function toggleTooltips() {
 // 状态缓存与指纹 Diff（防 250ms 暴力重绘闪屏）
 // ---------------------------------------------------------------------------
 let latestState = null;
+let lastSeenGameResultId = null;
 let settingsHydrated = false;
 const lastFingerprints = {
   models: '',
@@ -2890,6 +2891,24 @@ function renderState(data) {
   const st = data.status || {};
   const cfg = data.settings || {};
   const plat = (data.meta && data.meta.platform) || {};
+
+  const gr = data.last_game_result;
+  if (gr && gr.result_id) {
+    if (lastSeenGameResultId === null) {
+      lastSeenGameResultId = gr.result_id;  // no toast for historical result on page load
+    } else if (gr.result_id !== lastSeenGameResultId) {
+      lastSeenGameResultId = gr.result_id;
+      const parts = [];
+      if (gr.rank) parts.push(`${gr.rank}位`);
+      if (gr.final_score !== null && gr.final_score !== undefined) parts.push(`${gr.final_score}点`);
+      const pt = gr.rank_pt_delta;
+      if (pt !== null && pt !== undefined) parts.push(`段位分 ${pt >= 0 ? '+' : ''}${pt}`);
+      if (gr.level_score_after !== null && gr.level_score_after !== undefined) {
+        parts.push(`段位分余额 ${gr.level_score_after}`);
+      }
+      showToast(`对局结算：${parts.join(' · ')}${gr.screenshot_file ? ' · 已保存结算截图' : ''}`);
+    }
+  }
 
   const caps = plat.capabilities || {};
   for (const [id, hidden] of [['auto', caps.automation === false], ['join', caps.auto_join === false]]) {

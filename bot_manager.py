@@ -19,6 +19,7 @@ from common.log_helper import LOGGER
 from common.settings import Settings
 from common.lan_str import LanStr
 from common.scheduler import SchedulerService
+from common.game_result import GameResultTracker
 from common import utils
 from bot import Bot, get_bot
 from bot.local.belief_engine import BeliefNetSidecar
@@ -43,6 +44,9 @@ class BotManager:
         self.proxy_injector = proxinject.ProxyInjector()
         self.browser = GameBrowser(self.st.browser_width, self.st.browser_height)
         self.automation = Automation(self.browser, self.st)
+        self.game_result_tracker = GameResultTracker(
+            utils.sub_file(utils.Folder.LOG, "game_results")
+        )
         self.bot:Bot = None
         # AKASHA v3 4P 独立旁路读牌雷达（缺失权重时静默降级，不阻塞启动）
         self.belief_sidecar = BeliefNetSidecar()
@@ -683,6 +687,10 @@ class BotManager:
                 return
             liqi_type = liqimsg.get('type')
             liqi_method = liqimsg.get('method')
+            try:
+                self.game_result_tracker.observe(liqimsg)
+            except Exception as e:  # pylint: disable=broad-except
+                LOGGER.debug("Game result observe failed: %s", e)
             # liqi_data = liqimsg['data']
             # liqi_datalen = len(liqimsg['data'])
             
@@ -703,6 +711,10 @@ class BotManager:
                 if self.game_flow_id is None:
                     LOGGER.info("Liqi method=%s type=%s bytes=%d", liqi_method, liqi_type, len(msg.content))
                     self.game_flow_id = msg.flow_id
+                    try:
+                        self.game_result_tracker.begin_game(msg.flow_id)
+                    except Exception as e:  # pylint: disable=broad-except
+                        LOGGER.debug("Game result begin failed: %s", e)
                     self.game_state = GameState(
                         self.bot,
                         belief_sidecar=self.belief_sidecar,
@@ -787,6 +799,8 @@ class BotManager:
         if self.browser:    # fix for corner case
             self.browser.overlay_clear_guidance()
         self.game_exception = None
+        if completed_game:
+            self._capture_completed_game_result(game_state)
         self.automation.on_end_game()
         if completed_game:
             try:
@@ -817,6 +831,40 @@ class BotManager:
             # legacy external PROXY client and refuses the next run.
             self._reset_runtime_after_browser_stop()
             self._clear_quick_stop_runtime()
+
+    def _capture_completed_game_result(self, game_state):
+        """Persist protocol settlement values and a post-game screenshot."""
+        tracker = getattr(self, "game_result_tracker", None)
+        if tracker is None:
+            return
+        try:
+            shot = None
+            if self.browser and self.browser.is_running():
+                shot = self.browser.screen_shot()
+            record = tracker.finalize(
+                seat=getattr(game_state, "seat", None),
+                game_flow_id=self.game_flow_id,
+                screenshot=shot,
+            )
+            if record:
+                me = record.get("self") or {}
+                LOGGER.info(
+                    "Captured game result: rank=%s final_score=%s rank_pt_delta=%s "
+                    "grading_score=%s level=%s (score %s->%s)",
+                    me.get("rank"), me.get("final_score"), me.get("rank_pt_delta"),
+                    me.get("grading_score"), me.get("level_after"),
+                    me.get("level_score_before"), me.get("level_score_after"),
+                )
+        except Exception as e:  # pylint: disable=broad-except
+            LOGGER.warning("Capturing game result failed: %s", e)
+
+    def get_latest_game_result(self):
+        tracker = getattr(self, "game_result_tracker", None)
+        return tracker.get_latest_result() if tracker is not None else None
+
+    def get_latest_game_result_summary(self):
+        tracker = getattr(self, "game_result_tracker", None)
+        return tracker.get_latest_summary() if tracker is not None else None
             
     
     def _update_overlay_conditions_met(self) -> bool:

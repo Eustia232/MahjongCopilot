@@ -630,6 +630,11 @@ def _snapshot(
         "reaction": reaction_payload,
         "belief": belief_payload,
         "schedule": _build_schedule_snapshot(bm),
+        "last_game_result": (
+            bm.get_latest_game_result_summary()
+            if is_local_request and hasattr(bm, "get_latest_game_result_summary")
+            else None
+        ),
     }
 
     if is_local_request:
