@@ -523,6 +523,13 @@ class GameBrowser:
         if blocking:
             finish_event.wait()
 
+    def key_press(self, key:str, blocking:bool=False):
+        """Queue a keyboard press (used to Escape accidental game submenus)."""
+        finish_event = threading.Event()
+        self._action_queue.put(lambda: self._action_key_press(key, finish_event))
+        if blocking:
+            finish_event.wait()
+
     def auto_hu(self):
         """ Queue action: Autohu action"""
         self._action_queue.put(self._action_autohu)
@@ -623,6 +630,12 @@ class GameBrowser:
     def _action_mouse_wheel(self, dx:float, dy:float, finish_event:threading.Event):
         self.page.mouse.wheel(dx, dy)
         finish_event.set()
+
+    def _action_key_press(self, key:str, finish_event:threading.Event):
+        try:
+            self.page.keyboard.press(key)
+        finally:
+            finish_event.set()
 
     def _action_autohu(self):
         """ call autohu function in page"""

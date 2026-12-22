@@ -221,7 +221,7 @@ class MakaRatingWorker(threading.Thread):
         debug_dir = self.output_dir / "stages"
         debug_dir.mkdir(parents=True, exist_ok=True)
         with sync_playwright() as playwright:
-            context = playwright.chromium.launch_persistent_context(
+            browser_context = playwright.chromium.launch_persistent_context(
                 self.profile_dir,
                 headless=False,
                 executable_path=executable,
@@ -229,7 +229,7 @@ class MakaRatingWorker(threading.Thread):
                 ignore_https_errors=True,
                 args=args,
             )
-            page = context.pages[0] if context.pages else context.new_page()
+            page = browser_context.pages[0] if browser_context.pages else browser_context.new_page()
             try:
                 page.goto("https://game.maj-soul.com/1/", wait_until="domcontentloaded", timeout=30000)
                 page.wait_for_timeout(28000)
@@ -253,7 +253,7 @@ class MakaRatingWorker(threading.Thread):
                 page.screenshot(path=str(png_path), timeout=15000)
             finally:
                 try:
-                    context.close()
+                    browser_context.close()
                 except Exception:  # pylint: disable=broad-except
                     pass
         png = png_path.read_bytes()

@@ -93,6 +93,7 @@ class Positions:
         (14.35, 8.12),    # OK button 确定按钮
         (6.825, 6.8),     # 点击好感度礼物?
     ]
+    BACK = (0.6, 0.68)     # top-left back arrow on shop/submenus
     MENUS = [
         (11.5, 2.75),   # Ranked 段位场
     ]
@@ -189,6 +190,11 @@ class ActionStepWheel(ActionStep):
 class ActionStepDelay(ActionStep):
     """ Delay action"""
     delay:float
+
+@dataclass
+class ActionStepKey(ActionStep):
+    """Press a keyboard key such as Escape."""
+    key:str
         
 class AutomationTask:
     """ Managing automation task and its thread
@@ -238,6 +244,8 @@ class AutomationTask:
             self.executor.mouse_wheel(step.dx, step.dy, True)
         elif isinstance(step, ActionStepDelay):
             time.sleep(step.delay)
+        elif isinstance(step, ActionStepKey):
+            self.executor.key_press(step.key, True)
         else:
             raise NotImplementedError(f"Execution not implemented for step type {type(step)}")
         self.last_exe_time = time.time()
@@ -820,18 +828,39 @@ class Automation:
         
     def _end_game_iter(self) -> Iterator[ActionStep]:
         # generate action steps for exiting a match until main menu tested
+        exit_clicks = 0
+        recovery_cycles = 0
         while True:
             res, diff = self.g_v.comp_temp(ImgTemp.MAIN_MENU)
             if res:     # stop on main menu
                 LOGGER.debug("Visual sees main menu with diff %.1f", diff)
                 self.ui_state = UiState.MAIN_MENU
                 break
-            
-            yield ActionStepDelay(random.uniform(2,3))
-            
-            x,y = Positions.GAMEOVER[0]
-            for step in self.steps_randomized_move_click(x,y):
-                yield step
+
+            if exit_clicks < 2:
+                # Bounded attempts at the settlement OK/continue button.
+                # Repeatedly clicking this coordinate in the lobby can open
+                # the shop or another submenu.
+                yield ActionStepDelay(random.uniform(2,3))
+                x,y = Positions.GAMEOVER[0]
+                for step in self.steps_randomized_move_click(x,y):
+                    yield step
+                exit_clicks += 1
+                continue
+
+            # A popup, reward banner or accidental submenu can make the lobby
+            # template transiently fail. Escape closes those canvas panels;
+            # occasionally also tap the top-left back arrow for screens that
+            # ignore Escape. Never click purchase controls during recovery.
+            recovery_cycles += 1
+            LOGGER.debug("End-game menu recovery cycle %d", recovery_cycles)
+            yield ActionStepDelay(random.uniform(0.8,1.3))
+            yield ActionStepKey("Escape")
+            yield ActionStepDelay(random.uniform(0.8,1.4))
+            if recovery_cycles % 2 == 0:
+                for step in self.steps_randomized_move_click(*Positions.BACK):
+                    yield step
+                yield ActionStepDelay(random.uniform(1.0,1.8))
             
     def automate_join_game(self):
         """ Automate join next game """
