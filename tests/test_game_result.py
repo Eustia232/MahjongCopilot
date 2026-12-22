@@ -164,12 +164,46 @@ class GameResultTrackerTests(unittest.TestCase):
         self.assertEqual(summary["rank_pt_delta"], 33)
         self.assertEqual((self.out / "latest.png").read_bytes(), b"\x89PNGshot")
 
+    def test_completion_enqueues_ai_evaluation_context_model_tier_and_score(self):
+        queued = []
+        class WorkerStub:
+            def enqueue(self, result_id, context=None):
+                queued.append((result_id, context))
+                return True
+        bm = BotManager.__new__(BotManager)
+        bm.browser = SimpleNamespace(is_running=lambda: True, screen_shot=lambda: None)
+        bm.game_result_tracker = self.tracker
+        bm.maka_rating_worker = WorkerStub()
+        bm.game_flow_id = "pw-game"
+        bm.st = SimpleNamespace(
+            auto_maka_rating=True, model_type="Local",
+            model_file="zc211_bplus1_S3_single.pth",
+            ai_randomize_enabled=True, ai_randomize_level=4,
+        )
+        self.tracker.observe(end_msg([{"seat": 1, "totalPoint": 22222, "gradingScore": 33}]))
+        self.tracker.observe(reward_v2())
+        bm._capture_completed_game_result(SimpleNamespace(
+            seat=1, mode_id=2, game_mode=SimpleNamespace(name="MJ4P")))
+        self.assertEqual(len(queued), 1)
+        rid, ctx = queued[0]
+        self.assertEqual(rid, self.tracker.get_latest_result()["result_id"])
+        self.assertEqual(ctx["model_file"], "zc211_bplus1_S3_single.pth")
+        self.assertTrue(ctx["ai_randomize_enabled"])
+        self.assertEqual(ctx["ai_randomize_level"], 4)
+        self.assertEqual((ctx["rank"], ctx["final_score"], ctx["rank_pt_delta"]),
+                         (1, 22222, 33))
+        self.assertEqual((ctx["mode_id"], ctx["game_mode"]), (2, "MJ4P"))
+        self.assertEqual(ctx["purpose"], "ai_evaluation_of_model_and_dumbness_policy")
+
     def test_frontend_exposes_local_result_toast(self):
         html = open(os.path.join(ROOT, "gui", "web", "index.html"), encoding="utf-8").read()
         self.assertIn("data.last_game_result", html)
         self.assertIn("对局结算：", html)
         self.assertIn("lastSeenGameResultId", html)
         self.assertIn("段位分", html)
+        self.assertIn('id="last-result-card"', html)
+        self.assertIn("段位分变动（PT）", html)
+        self.assertIn("result-pt", html)
 
 
 if __name__ == "__main__":

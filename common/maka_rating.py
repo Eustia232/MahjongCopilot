@@ -15,6 +15,7 @@ from __future__ import annotations
 import json
 import os
 import queue
+import re
 import tempfile
 import threading
 import time
@@ -54,6 +55,7 @@ class MakaRatingWorker(threading.Thread):
         self._lock = threading.RLock()
         self._wake = threading.Event()
         self._pending_id: str | None = None
+        self._pending_context: dict = {}
         self._seen_ids: set[str] = set()
         self._usage_path = self.output_dir / "usage.json"
         self._usage = self._load_usage()
@@ -104,21 +106,24 @@ class MakaRatingWorker(threading.Thread):
         return {"date": today, "used": used, "remaining_local": max(0, self.daily_limit - used)}
 
     # --------------------------------------------------------------------- queue
-    def enqueue(self, result_id: str):
-        """Queue the newest completed game; when the browser frees, latest wins."""
+    def enqueue(self, result_id: str, context: dict | None = None):
+        """Queue newest completed game plus model/tier/settlement context."""
         with self._lock:
             if not result_id or result_id in self._seen_ids:
                 return False
             self._pending_id = result_id
+            self._pending_context = dict(context or {})
             self._seen_ids.add(result_id)
         self._wake.set()
         return True
 
-    def _take_pending(self) -> str | None:
+    def _take_pending(self) -> tuple[str | None, dict]:
         with self._lock:
             result_id = self._pending_id
+            context = dict(self._pending_context)
             self._pending_id = None
-            return result_id
+            self._pending_context = {}
+            return result_id, context
 
     def run(self):
         while not self.stop_event.is_set():
@@ -131,23 +136,26 @@ class MakaRatingWorker(threading.Thread):
             if self.stop_event.is_set():
                 break
             time.sleep(0.6)
-            result_id = self._take_pending()
+            result_id, context = self._take_pending()
             if not result_id:
                 continue
             if not self.enabled():
-                self._latest = self._write_result(result_id, status="disabled")
+                self._latest = self._write_result(
+                    result_id, status="disabled", context=context)
                 continue
             with self._lock:
                 quota = self._daily_snapshot()
             if quota["used"] >= self.daily_limit:
                 self._latest = self._write_result(
-                    result_id, status="daily_limit_reached", quota=quota)
+                    result_id, status="daily_limit_reached", quota=quota,
+                    context=context)
                 continue
             try:
-                record = self._capture_with_playwright(result_id)
+                record = self._capture_with_playwright(result_id, context)
             except Exception as exc:  # pylint: disable=broad-except
                 record = self._write_result(
-                    result_id, status="error", error=f"{type(exc).__name__}: {exc}",
+                    result_id, status="error", context=context,
+                    error=f"{type(exc).__name__}: {exc}",
                 )
             self._latest = record
             LOGGER.info("MAKA auto rating %s: %s", result_id, record.get("status"))
@@ -170,12 +178,39 @@ class MakaRatingWorker(threading.Thread):
         return {"date": self._usage["date"], "used": self._usage["used"],
                 "remaining_local": max(0, self.daily_limit - self._usage["used"])}
 
-    def _capture_with_playwright(self, result_id: str) -> dict:
+    @staticmethod
+    def _artifact_stem(result_id: str, context: dict | None = None) -> str:
+        """AI-evaluation-friendly filename with model, tier and settlement."""
+        context = context or {}
+        completed = context.get("completed_at")
+        try:
+            stamp = time.strftime("%Y%m%d-%H%M%S", time.localtime(float(completed)))
+        except (TypeError, ValueError, OverflowError, OSError):
+            stamp = time.strftime("%Y%m%d-%H%M%S")
+        raw_model = str(context.get("model_file") or "unknown-model")
+        model = re.sub(r"[^A-Za-z0-9._-]+", "-", Path(raw_model).stem).strip("-_.")[:42] or "unknown-model"
+        if context.get("ai_randomize_enabled") is False:
+            ai_tag = "dumb-off"
+        else:
+            level = context.get("ai_randomize_level")
+            ai_tag = f"dumb-L{level}" if isinstance(level, int) and not isinstance(level, bool) else "dumb-Lx"
+        rank = context.get("rank")
+        rank_tag = f"rank{rank}" if isinstance(rank, int) and not isinstance(rank, bool) else "rankx"
+        score = context.get("final_score")
+        score_tag = f"{score}pt" if isinstance(score, int) and not isinstance(score, bool) else "scorex"
+        delta = context.get("rank_pt_delta")
+        pt_tag = f"pt{delta:+d}" if isinstance(delta, int) and not isinstance(delta, bool) else "ptx"
+        short_id = re.sub(r"[^A-Za-z0-9]+", "", result_id)[-8:] or "result"
+        return f"maka_{stamp}_{model}_{ai_tag}_{rank_tag}_{score_tag}_{pt_tag}_{short_id}"
+
+    def _capture_with_playwright(self, result_id: str, context: dict | None = None) -> dict:
         from playwright.sync_api import sync_playwright
 
         executable = self._find_browser()
         if not executable:
-            return self._write_result(result_id, status="unsupported", error="no installed Edge/Chrome")
+            return self._write_result(
+                result_id, status="unsupported", context=context,
+                error="no installed Edge/Chrome")
         args = [
             "--headless=new", "--no-sandbox", "--ignore-certificate-errors",
             "--enable-gpu", "--ignore-gpu-blocklist", "--use-angle=d3d11",
@@ -207,12 +242,14 @@ class MakaRatingWorker(threading.Thread):
                 with self._lock:
                     quota = self._usage_click()
                 if quota is None:
-                    record = self._write_result(result_id, status="daily_limit_reached")
+                    record = self._write_result(
+                        result_id, status="daily_limit_reached", context=context)
                     return record
                 # Increment before clicking: the click itself consumes server quota.
                 page.mouse.click(*REPORT_PRIMARY_BUTTON)
                 page.wait_for_timeout(22000)
-                png_path = self.output_dir / f"maka_{result_id}.png"
+                png_path = self.output_dir / (
+                    self._artifact_stem(result_id, context) + ".png")
                 page.screenshot(path=str(png_path), timeout=15000)
             finally:
                 try:
@@ -224,6 +261,7 @@ class MakaRatingWorker(threading.Thread):
             result_id,
             status="screenshot_saved",
             quota=quota,
+            context=context or {},
             screenshot_file=str(png_path),
             screenshot_bytes=len(png),
         )
@@ -244,7 +282,15 @@ class MakaRatingWorker(threading.Thread):
                 "quota": quota,
                 **extra,
             }
+            sidecar = None
+            screenshot_file = record.get("screenshot_file")
+            if screenshot_file:
+                sidecar_path = Path(screenshot_file).with_suffix(".json")
+                record["sidecar_file"] = str(sidecar_path)
+                sidecar = sidecar_path
             self._atomic_json(self.output_dir / "latest.json", record)
+            if sidecar is not None:
+                self._atomic_json(sidecar, record)
             with (self.output_dir / "history.jsonl").open("a", encoding="utf-8") as stream:
                 stream.write(json.dumps(record, ensure_ascii=False) + "\n")
             return record

@@ -22,14 +22,15 @@ class FakeMakaWorker(MakaRatingWorker):
         super().__init__(*args, **kwargs)
         self.capture_calls = []
 
-    def _capture_with_playwright(self, result_id):
+    def _capture_with_playwright(self, result_id, context=None):
         self.capture_calls.append(result_id)
         with self._lock:
             quota = self._usage_click()
-        shot = self.output_dir / f"maka_{result_id}.png"
+        shot = self.output_dir / (self._artifact_stem(result_id, context) + ".png")
         shot.write_bytes(b"\x89PNGfake")
         return self._write_result(
             result_id, status="screenshot_saved", quota=quota,
+            context=context or {},
             screenshot_file=str(shot), screenshot_bytes=9,
         )
 
@@ -84,7 +85,7 @@ class MakaRatingWorkerTests(unittest.TestCase):
         self.assertEqual(latest["quota"]["remaining_local"], 9)
         hist = (self.out / "history.jsonl").read_text(encoding="utf-8").splitlines()
         self.assertEqual(len(hist), 1)
-        self.assertTrue((self.out / "maka_game-1.png").is_file())
+        self.assertTrue(Path(latest["screenshot_file"]).is_file())
         self.assertEqual(Path(latest["screenshot_file"]).read_bytes(), b"\x89PNGfake")
 
     def test_latest_pending_game_wins_when_multiple_finish_before_browser_releases(self):
@@ -147,7 +148,7 @@ class MakaRatingWorkerTests(unittest.TestCase):
 
     def test_capture_exception_is_recorded_as_error_and_does_not_crash_worker(self):
         class BrokenWorker(FakeMakaWorker):
-            def _capture_with_playwright(self, result_id):
+            def _capture_with_playwright(self, result_id, context=None):
                 self.capture_calls.append(result_id)
                 raise RuntimeError("test failure")
 
@@ -177,8 +178,50 @@ class MakaRatingWorkerTests(unittest.TestCase):
             pending_settings(st, {"auto_maka_rating": 1})
         html = open(os.path.join(ROOT, "gui", "web", "index.html"), encoding="utf-8").read()
         for marker in ('id="s-auto-maka"', "auto_maka_rating: document.getElementById('s-auto-maka').checked",
-                       "data.last_maka_rating", "MAKA 评分截图已生成", "MAKA 自动评分跳过"):
+                       "后台生成 MAKA 评分截图（供 AI 评测）", 'id="last-result-card"',
+                       "段位分变动（PT）", "不向用户展示等级"):
             self.assertIn(marker, html)
+        self.assertNotIn("MAKA 评分截图已生成", html)
+        self.assertNotIn("lastSeenMakaId", html)
+        self.assertNotIn("data.last_maka_rating", html)
+
+    def test_ai_evaluation_filename_sidecar_and_context(self):
+        context = {
+            "result_id": "20261222_140000_abcd1234",
+            "completed_at": 1797919200.0,
+            "model_file": "zc211_bplus1_S3_single.pth",
+            "model_type": "Local",
+            "ai_randomize_enabled": True,
+            "ai_randomize_level": 3,
+            "mode_id": 2, "game_mode": "MJ4P",
+            "rank": 2, "final_score": 23600, "rank_pt_delta": 42,
+            "purpose": "ai_evaluation_of_model_and_dumbness_policy",
+        }
+        stem = MakaRatingWorker._artifact_stem("20261222_140000_abcd1234", context)
+        self.assertRegex(
+            stem,
+            r"^maka_\d{8}-\d{6}_zc211_bplus1_S3_single_dumb-L3_rank2_23600pt_pt\+42_abcd1234$")
+        off = dict(context, ai_randomize_enabled=False, rank_pt_delta=-15)
+        stem_off = MakaRatingWorker._artifact_stem("id_20261222_140000_deadbeef", off)
+        self.assertIn("_dumb-off_rank2_23600pt_pt-15_deadbeef", stem_off)
+        worker = self._worker()
+        worker.start()
+        worker.enqueue(context["result_id"], context)
+        self.assertTrue(wait_until(lambda: worker.get_latest_summary()["latest"] is not None))
+        worker.stop_event.set()
+        worker._wake.set()
+        worker.join(2)
+        latest = worker.get_latest_summary()["latest"]
+        self.assertEqual(latest["context"], context)
+        png = Path(latest["screenshot_file"])
+        sidecar = Path(latest["sidecar_file"])
+        self.assertEqual(png.stem, stem)
+        self.assertEqual(sidecar, png.with_suffix(".json"))
+        meta = json.loads(sidecar.read_text(encoding="utf-8"))
+        self.assertEqual(meta["context"], context)
+        self.assertEqual(meta["result_id"], context["result_id"])
+        self.assertIn("ai_evaluation_of_model_and_dumbness_policy",
+                      json.dumps(meta, ensure_ascii=False))
 
 
 if __name__ == "__main__":

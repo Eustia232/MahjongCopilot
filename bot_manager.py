@@ -867,7 +867,27 @@ class BotManager:
                 )
                 worker = getattr(self, "maka_rating_worker", None)
                 if worker is not None and bool(getattr(self.st, "auto_maka_rating", False)):
-                    worker.enqueue(record["result_id"])
+                    ai_enabled = bool(getattr(self.st, "ai_randomize_enabled", False))
+                    game_mode = getattr(game_state, "game_mode", None)
+                    worker.enqueue(record["result_id"], {
+                        "result_id": record["result_id"],
+                        "completed_at": record.get("completed_at"),
+                        "model_type": str(getattr(self.st, "model_type", "")),
+                        "model_file": str(getattr(self.st, "model_file", "")),
+                        "ai_randomize_enabled": ai_enabled,
+                        "ai_randomize_level": (
+                            int(getattr(self.st, "ai_randomize_level", 0)) if ai_enabled else 0
+                        ),
+                        "mode_id": getattr(game_state, "mode_id", None),
+                        "game_mode": getattr(game_mode, "name", None),
+                        "rank": me.get("rank"),
+                        "final_score": me.get("final_score"),
+                        "rank_pt_delta": me.get("rank_pt_delta"),
+                        "grading_score": me.get("grading_score"),
+                        "level_before": me.get("level_before"),
+                        "level_after": me.get("level_after"),
+                        "purpose": "ai_evaluation_of_model_and_dumbness_policy",
+                    })
         except Exception as e:  # pylint: disable=broad-except
             LOGGER.warning("Capturing game result failed: %s", e)
 

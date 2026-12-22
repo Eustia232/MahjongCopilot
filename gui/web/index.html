@@ -1037,6 +1037,28 @@
           <div id="options-list" class="options"></div>
         </section>
 
+        <section class="card" id="last-result-card" style="display:none">
+          <div class="card-head">
+            <span class="card-title">最近对局结算</span>
+            <span id="result-time" class="pill mono">--</span>
+          </div>
+          <div style="display:flex;gap:22px;align-items:flex-end;flex-wrap:wrap;padding:6px 2px 2px;">
+            <div>
+              <div style="font-size:10px;color:var(--muted);letter-spacing:.08em;">顺位</div>
+              <div id="result-rank" style="font-size:25px;font-weight:800;line-height:1.25;">--</div>
+            </div>
+            <div>
+              <div style="font-size:10px;color:var(--muted);letter-spacing:.08em;">最终点数</div>
+              <div id="result-score" class="mono" style="font-size:21px;font-weight:700;line-height:1.35;">--</div>
+            </div>
+            <div>
+              <div style="font-size:10px;color:var(--muted);letter-spacing:.08em;">段位分变动（PT）</div>
+              <div id="result-pt" class="mono" style="font-size:25px;font-weight:800;line-height:1.25;">--</div>
+              <div id="result-balance" class="mono" style="font-size:10px;color:var(--muted);margin-top:2px;"></div>
+            </div>
+          </div>
+        </section>
+
         <section class="card">
           <div class="card-head">
             <span class="card-title">HAND</span>
@@ -1257,8 +1279,8 @@
         </div>
         <div class="ctrl-row">
           <div>
-            <div class="ctrl-name">对局结束后自动查看 MAKA 评分</div>
-            <div style="font-size:10px;color:var(--muted);margin-top:2px;line-height:1.5;">每局正常结算并关闭雀魂浏览器后，自动打开最近一局牌谱并开始 MAKA 分析，保存评分截图供查看。每次分析消耗每日 1 次额度，自动任务本地每日最多 10 次；手动使用也会占用游戏内额度。</div>
+            <div class="ctrl-name">后台生成 MAKA 评分截图（供 AI 评测）</div>
+            <div style="font-size:10px;color:var(--muted);margin-top:2px;line-height:1.5;">每局正常结算并关闭雀魂浏览器后，自动分析最近一局并保存内部评分截图，供 AI 评测模型与降智档位；不向用户展示等级。文件名包含模型、降智档位、顺位、点数与 PT，并附同名 JSON。每次消耗每日 1 次额度，本地每日最多自动 10 次；手动使用同样占额度。</div>
           </div>
           <label class="switch"><input id="s-auto-maka" type="checkbox"><span class="slider"></span></label>
         </div>
@@ -1568,7 +1590,6 @@ function toggleTooltips() {
 // ---------------------------------------------------------------------------
 let latestState = null;
 let lastSeenGameResultId = null;
-let lastSeenMakaId = null;
 let settingsHydrated = false;
 const lastFingerprints = {
   models: '',
@@ -2904,6 +2925,34 @@ function renderState(data) {
 
   const gr = data.last_game_result;
   if (gr && gr.result_id) {
+    const resultCard = document.getElementById('last-result-card');
+    if (resultCard) {
+      resultCard.style.display = '';
+      document.getElementById('result-rank').textContent = gr.rank ? `第 ${gr.rank} 名` : '--';
+      document.getElementById('result-score').textContent =
+        (gr.final_score !== null && gr.final_score !== undefined) ? `${gr.final_score} 点` : '--';
+      const ptNode = document.getElementById('result-pt');
+      const ptVal = gr.rank_pt_delta;
+      if (ptVal !== null && ptVal !== undefined) {
+        ptNode.textContent = `${ptVal >= 0 ? '+' : ''}${ptVal} PT`;
+        ptNode.style.color = ptVal >= 0 ? '#34d399' : '#f87171';
+      } else {
+        ptNode.textContent = '--';
+        ptNode.style.color = '';
+      }
+      const bal = [];
+      if (gr.level_score_after !== null && gr.level_score_after !== undefined) {
+        bal.push(`段位分余额 ${gr.level_score_after}`);
+      }
+      if (gr.level_changed) bal.push('段位等级已变化');
+      const balNode = document.getElementById('result-balance');
+      if (balNode) balNode.textContent = bal.join(' · ');
+      const timeNode = document.getElementById('result-time');
+      if (timeNode) {
+        const dt = gr.completed_at ? new Date(gr.completed_at * 1000) : null;
+        timeNode.textContent = dt ? dt.toLocaleTimeString('zh-CN', {hour: '2-digit', minute: '2-digit'}) : '--';
+      }
+    }
     if (lastSeenGameResultId === null) {
       lastSeenGameResultId = gr.result_id;  // no toast for historical result on page load
     } else if (gr.result_id !== lastSeenGameResultId) {
@@ -2916,25 +2965,7 @@ function renderState(data) {
       if (gr.level_score_after !== null && gr.level_score_after !== undefined) {
         parts.push(`段位分余额 ${gr.level_score_after}`);
       }
-      showToast(`对局结算：${parts.join(' · ')}${gr.screenshot_file ? ' · 已保存结算截图' : ''}`);
-    }
-  }
-  const mrWrap = data.last_maka_rating;
-  const mr = mrWrap && mrWrap.latest;
-  if (mr && mr.result_id) {
-    const mrKey = `${mr.result_id}:${mr.status}:${mr.captured_at}`;
-    if (lastSeenMakaId === null) {
-      lastSeenMakaId = mrKey;
-    } else if (mrKey !== lastSeenMakaId) {
-      lastSeenMakaId = mrKey;
-      const quota = mr.quota || (mrWrap && mrWrap.today) || {};
-      if (mr.status === 'screenshot_saved') {
-        showToast(`MAKA 评分截图已生成 · 今日自动使用 ${quota.used ?? '-'}/${mrWrap.daily_limit ?? 10} 次`);
-      } else if (mr.status === 'daily_limit_reached') {
-        showToast('MAKA 自动评分跳过：已达每日次数上限', true);
-      } else if (mr.status === 'error' || mr.status === 'unsupported') {
-        showToast(`MAKA 自动评分未完成：${mr.error || mr.status}`, true);
-      }
+      showToast(`对局结算：${parts.join(' · ')}`);
     }
   }
 
