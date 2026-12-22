@@ -92,6 +92,9 @@ class Settings:
         # Prefer installed Edge/Chrome with --headless=new and hardware GPU
         # instead of bundled Chromium's old headless SwiftShader renderer.
         self.hardware_headless:bool = self._get_value("hardware_headless", True, self.valid_bool)
+        # After a completed game and browser release, open the newest replay's
+        # MAKA report and click analyze; each run consumes one of the daily 10.
+        self.auto_maka_rating:bool = self._get_value("auto_maka_rating", False, self.valid_bool)
         self.ms_url:str = self._get_value("ms_url", "https://game.maj-soul.com/1/",self.valid_url)
         self.enable_chrome_ext:bool = self._get_value("enable_chrome_ext", False, self.valid_bool)
         self.mitm_port:int = self._get_value("mitm_port", 10999, self.valid_mitm_port)

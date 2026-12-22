@@ -20,6 +20,7 @@ from common.settings import Settings
 from common.lan_str import LanStr
 from common.scheduler import SchedulerService
 from common.game_result import GameResultTracker
+from common.maka_rating import MakaRatingWorker
 from common import utils
 from bot import Bot, get_bot
 from bot.local.belief_engine import BeliefNetSidecar
@@ -70,6 +71,13 @@ class BotManager:
 
         self._thread:threading.Thread = None
         self._stop_event = threading.Event()
+        self.maka_rating_worker = MakaRatingWorker(
+            profile_dir=utils.sub_folder(utils.Folder.BROWSER_DATA),
+            output_dir=utils.sub_file(utils.Folder.LOG, "maka_rating"),
+            browser_running=lambda: self.browser.is_running(),
+            stop_event=self._stop_event,
+            enabled=lambda: bool(getattr(self.st, "auto_maka_rating", False)),
+        )
 
         self.lobby_flow_id:str = None                   # websocket flow Id for lobby
         self.game_flow_id = None                        # websocket flow that corresponds to the game/match
@@ -164,6 +172,8 @@ class BotManager:
 
     def start(self):
         """ Start bot manager thread"""
+        if not self.maka_rating_worker.is_alive():
+            self.maka_rating_worker.start()
         self._thread = threading.Thread(
             target=self._run,
             name="BotThread",
@@ -855,6 +865,9 @@ class BotManager:
                     me.get("grading_score"), me.get("level_after"),
                     me.get("level_score_before"), me.get("level_score_after"),
                 )
+                worker = getattr(self, "maka_rating_worker", None)
+                if worker is not None and bool(getattr(self.st, "auto_maka_rating", False)):
+                    worker.enqueue(record["result_id"])
         except Exception as e:  # pylint: disable=broad-except
             LOGGER.warning("Capturing game result failed: %s", e)
 
@@ -865,6 +878,10 @@ class BotManager:
     def get_latest_game_result_summary(self):
         tracker = getattr(self, "game_result_tracker", None)
         return tracker.get_latest_summary() if tracker is not None else None
+
+    def get_latest_maka_rating_summary(self):
+        worker = getattr(self, "maka_rating_worker", None)
+        return worker.get_latest_summary() if worker is not None else None
             
     
     def _update_overlay_conditions_met(self) -> bool:

@@ -1255,6 +1255,13 @@
           </div>
           <label class="switch"><input id="s-hardware-headless" type="checkbox"><span class="slider"></span></label>
         </div>
+        <div class="ctrl-row">
+          <div>
+            <div class="ctrl-name">对局结束后自动查看 MAKA 评分</div>
+            <div style="font-size:10px;color:var(--muted);margin-top:2px;line-height:1.5;">每局正常结算并关闭雀魂浏览器后，自动打开最近一局牌谱并开始 MAKA 分析，保存评分截图供查看。每次分析消耗每日 1 次额度，自动任务本地每日最多 10 次；手动使用也会占用游戏内额度。</div>
+          </div>
+          <label class="switch"><input id="s-auto-maka" type="checkbox"><span class="slider"></span></label>
+        </div>
         <div class="ctrl-row" id="row-watch">
           <div>
             <div class="ctrl-name">无头时在主窗口内嵌只读旁观</div>
@@ -1561,6 +1568,7 @@ function toggleTooltips() {
 // ---------------------------------------------------------------------------
 let latestState = null;
 let lastSeenGameResultId = null;
+let lastSeenMakaId = null;
 let settingsHydrated = false;
 const lastFingerprints = {
   models: '',
@@ -2032,6 +2040,7 @@ function openSettingsModal() {
   document.getElementById('s-auto-launch').checked = !!cfg.auto_launch_browser;
   document.getElementById('s-headless').checked = !!cfg.headless_mode;
   document.getElementById('s-hardware-headless').checked = cfg.hardware_headless !== false;
+  document.getElementById('s-auto-maka').checked = !!cfg.auto_maka_rating;
 document.getElementById('s-watch').checked = cfg.watch_embedded !== false;
   document.getElementById('s-ws-capture').value = cfg.browser_ws_capture || 'playwright';
   syncWatchRow();
@@ -2124,6 +2133,7 @@ async function saveFullSettings(auto = true) {
     auto_launch_browser: document.getElementById('s-auto-launch').checked,
     headless_mode: document.getElementById('s-headless').checked,
     hardware_headless: document.getElementById('s-hardware-headless').checked,
+    auto_maka_rating: document.getElementById('s-auto-maka').checked,
   watch_embedded: document.getElementById('s-watch').checked,
     browser_ws_capture: document.getElementById('s-ws-capture').value,
     browser_width: bw,
@@ -2907,6 +2917,24 @@ function renderState(data) {
         parts.push(`段位分余额 ${gr.level_score_after}`);
       }
       showToast(`对局结算：${parts.join(' · ')}${gr.screenshot_file ? ' · 已保存结算截图' : ''}`);
+    }
+  }
+  const mrWrap = data.last_maka_rating;
+  const mr = mrWrap && mrWrap.latest;
+  if (mr && mr.result_id) {
+    const mrKey = `${mr.result_id}:${mr.status}:${mr.captured_at}`;
+    if (lastSeenMakaId === null) {
+      lastSeenMakaId = mrKey;
+    } else if (mrKey !== lastSeenMakaId) {
+      lastSeenMakaId = mrKey;
+      const quota = mr.quota || (mrWrap && mrWrap.today) || {};
+      if (mr.status === 'screenshot_saved') {
+        showToast(`MAKA 评分截图已生成 · 今日自动使用 ${quota.used ?? '-'}/${mrWrap.daily_limit ?? 10} 次`);
+      } else if (mr.status === 'daily_limit_reached') {
+        showToast('MAKA 自动评分跳过：已达每日次数上限', true);
+      } else if (mr.status === 'error' || mr.status === 'unsupported') {
+        showToast(`MAKA 自动评分未完成：${mr.error || mr.status}`, true);
+      }
     }
   }
 

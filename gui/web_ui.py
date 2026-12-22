@@ -554,6 +554,7 @@ def _snapshot(
             "watch_embedded": bool(getattr(st, "watch_embedded", True)),
             "browser_ws_capture": str(getattr(st, "browser_ws_capture", "playwright")),
             "hardware_headless": bool(getattr(st, "hardware_headless", True)),
+            "auto_maka_rating": bool(getattr(st, "auto_maka_rating", False)),
             "ms_url": str(st.ms_url),
             "enable_chrome_ext": bool(st.enable_chrome_ext),
             "mitm_port": int(st.mitm_port),
@@ -635,6 +636,11 @@ def _snapshot(
             if is_local_request and hasattr(bm, "get_latest_game_result_summary")
             else None
         ),
+        "last_maka_rating": (
+            bm.get_latest_maka_rating_summary()
+            if is_local_request and hasattr(bm, "get_latest_maka_rating_summary")
+            else None
+        ),
     }
 
     if is_local_request:
@@ -657,7 +663,7 @@ BOOL_FIELDS = set("""auto_launch_browser enable_chrome_ext enable_proxinject ui_
 enable_belief_radar enable_belief_overlay overlay_follow_theme enable_lan_companion auto_idle_move
 auto_random_move auto_dahai_drag clear_mjapi_secret clear_akagi_ot_apikey schedule_enabled
 headless_mode watch_window watch_embedded ai_randomize_enabled quick_stop_finish_game
-hardware_headless""".split())
+hardware_headless auto_maka_rating""".split())
 INT_RANGES = {"browser_width": (320, 7680), "browser_height": (240, 4320), "mitm_port": (1000, 65535),
               "ai_randomize_level": (1, 5), "auto_join_level": (0, 4),
               "quick_stop_games": (1, 999), "quick_stop_minutes": (1, 1440)}
