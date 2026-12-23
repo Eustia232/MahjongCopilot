@@ -948,6 +948,115 @@
     .rail-logo, .rail-spacer { display: none; }
     .workspace { padding: 10px 10px calc(72px + var(--safe-b)); }
   }
+
+  /* ── 对局历史查询（仅本机） ───────────────────────────────── */
+  .history-modal { width: min(920px, 100%); max-width: 920px; max-height: 90vh; }
+  .history-title-sub { margin-top: 3px; font-size: 10px; color: var(--muted); }
+  .history-tools {
+    display: flex; gap: 8px; flex-wrap: wrap; align-items: center;
+    padding: 10px 18px; border-bottom: 1px solid var(--border);
+    background: var(--surface-2);
+  }
+  .history-tools input, .history-tools select {
+    height: 32px; padding: 0 9px; border-radius: 8px;
+    border: 1px solid var(--border); background: var(--bg); color: var(--text);
+    font: inherit; font-size: 12px; outline: none; min-width: 0;
+  }
+  .history-tools input:focus, .history-tools select:focus { border-color: var(--accent-border); }
+  .history-tools input[type="search"] { flex: 1 1 210px; }
+  .history-tools input[type="date"] { width: 132px; color-scheme: dark; }
+  .history-tools select { max-width: 150px; }
+  .history-summary {
+    display: grid; grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 8px; padding: 12px 18px 0;
+  }
+  .history-stat {
+    padding: 8px 10px; border-radius: 9px; background: var(--surface-2);
+    border: 1px solid var(--border);
+  }
+  .history-stat .hs-label { font-size: 9.5px; color: var(--muted); letter-spacing: .05em; }
+  .history-stat .hs-val { margin-top: 3px; font-size: 15px; font-weight: 750; }
+  .history-stat .hs-sub { margin-top: 2px; font-size: 9.5px; color: var(--muted); }
+  .history-list { display: flex; flex-direction: column; gap: 9px; padding: 12px 18px; }
+  .history-item {
+    padding: 11px 12px; border-radius: 11px; background: var(--surface-2);
+    border: 1px solid var(--border);
+  }
+  .history-item:hover { border-color: var(--border-strong); }
+  .history-row { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; }
+  .history-rank {
+    width: 42px; height: 42px; flex: none; border-radius: 10px;
+    display: flex; align-items: center; justify-content: center;
+    font-size: 17px; font-weight: 800; background: var(--surface);
+    border: 1px solid var(--border-strong);
+  }
+  .history-rank[data-rank="1"] { color: #fbbf24; border-color: rgba(251,191,36,.42); background: rgba(251,191,36,.09); }
+  .history-rank[data-rank="2"] { color: #cbd5e1; border-color: rgba(203,213,225,.38); }
+  .history-rank[data-rank="3"] { color: #fb923c; border-color: rgba(251,146,60,.4); background: rgba(251,146,60,.08); }
+  .history-rank[data-rank="4"] { color: #94a3b8; }
+  .history-main { flex: 1 1 210px; min-width: 160px; }
+  .history-date { font-size: 12px; font-weight: 650; letter-spacing: .15px; }
+  .history-tags { margin-top: 5px; display: flex; gap: 5px; flex-wrap: wrap; }
+  .history-tag {
+    display: inline-flex; align-items: center; max-width: 190px; overflow: hidden;
+    text-overflow: ellipsis; white-space: nowrap; padding: 2px 6px;
+    border-radius: 5px; border: 1px solid var(--border); color: var(--muted);
+    font-size: 9.5px;
+  }
+  .history-tag.tier { color: var(--accent); border-color: var(--accent-border); background: var(--accent-soft); }
+  .history-tag.maka { color: var(--info); border-color: rgba(56,189,248,.32); background: var(--info-soft); }
+  .history-metrics { display: flex; gap: 18px; align-items: center; flex-wrap: wrap; }
+  .history-metric .hm-label { font-size: 9px; color: var(--muted); letter-spacing: .05em; }
+  .history-metric .hm-val { margin-top: 2px; font-size: 15px; font-weight: 750; white-space: nowrap; }
+  .history-metric .hm-val.pos { color: #34d399; }
+  .history-metric .hm-val.neg { color: #f87171; }
+  .history-subrow {
+    display: flex; align-items: center; justify-content: space-between;
+    gap: 10px; flex-wrap: wrap; margin-top: 8px; padding-top: 8px;
+    border-top: 1px dashed var(--border);
+  }
+  .history-balance { font-size: 10px; color: var(--muted); }
+  .history-actions { display: flex; gap: 6px; flex-wrap: wrap; }
+  .history-actions .btn { padding: 4px 8px; font-size: 10px; border-radius: 6px; }
+  .history-players {
+    display: grid; grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 6px; margin-top: 8px;
+  }
+  .history-player {
+    padding: 6px 7px; border-radius: 7px; background: var(--bg);
+    border: 1px solid var(--border); font-size: 10px;
+  }
+  .history-player.is-self { border-color: var(--accent-border); background: var(--accent-soft); }
+  .history-player .hp-rank { color: var(--muted); font-size: 9px; }
+  .history-player .hp-score { margin-top: 2px; font-size: 12px; font-weight: 700; }
+  .history-player .hp-pt { margin-top: 1px; color: var(--muted); font-size: 9px; }
+  .history-player.is-self .hp-rank { color: var(--accent); font-weight: 700; }
+  .history-empty { padding: 44px 18px; text-align: center; color: var(--muted); font-size: 12px; line-height: 1.7; }
+  .history-foot { justify-content: space-between; font-size: 11px; color: var(--muted); }
+  .history-pager { display: flex; align-items: center; gap: 7px; }
+  .history-pager .btn { padding: 4px 9px; font-size: 11px; }
+  .history-pager .btn:disabled { opacity: .35; cursor: not-allowed; }
+  .history-loading { opacity: .58; pointer-events: none; }
+  .image-viewer {
+    display: none; position: fixed; inset: 0; z-index: 1200; padding: 20px;
+    background: rgba(3,6,11,.9); backdrop-filter: blur(8px);
+    align-items: center; justify-content: center; flex-direction: column; gap: 10px;
+  }
+  .image-viewer.open { display: flex; }
+  .image-viewer img {
+    max-width: 94vw; max-height: 82vh; object-fit: contain; border-radius: 10px;
+    border: 1px solid var(--border-strong); background: #04060a;
+    box-shadow: 0 22px 70px rgba(0,0,0,.6);
+  }
+  .image-viewer-bar { display: flex; align-items: center; gap: 12px; font-size: 11px; color: #cbd5e1; }
+  @media (max-width: 768px) {
+    .history-summary { grid-template-columns: repeat(2, minmax(0, 1fr)); padding: 10px 12px 0; }
+    .history-tools { padding: 10px 12px; }
+    .history-tools input[type="search"] { flex-basis: 100%; }
+    .history-list { padding: 10px 12px; }
+    .history-players { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .history-modal .modal-foot { padding: 8px 12px; }
+  }
 </style>
 </head>
 <body>
@@ -1040,7 +1149,10 @@
         <section class="card" id="last-result-card" style="display:none">
           <div class="card-head">
             <span class="card-title">最近对局结算</span>
-            <span id="result-time" class="pill mono">--</span>
+            <div style="display:flex;align-items:center;gap:6px;">
+              <span id="result-time" class="pill mono">--</span>
+              <button type="button" id="open-history-btn" class="btn btn-ghost" style="padding:3px 8px;font-size:10px;" onclick="openHistoryModal()" title="查询全部已完成对局">历史记录</button>
+            </div>
           </div>
           <div style="display:flex;gap:22px;align-items:flex-end;flex-wrap:wrap;padding:6px 2px 2px;">
             <div>
@@ -1465,6 +1577,53 @@
   </div>
 </div>
 
+<!-- 对局历史：最近对局卡片的可查询扩展（只读，仅本机） -->
+<div id="history-modal" class="modal-backdrop" onclick="if(event.target===this) closeHistoryModal()">
+  <div class="modal history-modal" role="dialog" aria-modal="true" aria-label="对局历史">
+    <div class="modal-head">
+      <div>
+        <div class="modal-title">对局历史</div>
+        <div id="history-title-sub" class="history-title-sub">已完成对局 · 仅本机可查</div>
+      </div>
+      <div style="display:flex;align-items:center;gap:6px;">
+        <button type="button" class="btn btn-ghost" style="padding:4px 9px;font-size:10px;" onclick="loadGameHistory()">刷新</button>
+        <button type="button" class="btn btn-ghost" style="padding:4px 9px;" onclick="closeHistoryModal()" aria-label="关闭历史">✕</button>
+      </div>
+    </div>
+    <div class="history-tools">
+      <input id="history-q" type="search" maxlength="120" placeholder="搜索日期、名次、点数、PT、模型…" autocomplete="off" aria-label="搜索对局历史">
+      <select id="history-rank" aria-label="按顺位筛选">
+        <option value="">全部顺位</option><option value="1">第 1 名</option><option value="2">第 2 名</option><option value="3">第 3 名</option><option value="4">第 4 名</option>
+      </select>
+      <select id="history-tier" aria-label="按降智档位筛选"><option value="">全部降智档位</option></select>
+      <input id="history-date" type="date" aria-label="按日期筛选" title="按日期筛选">
+      <select id="history-sort" aria-label="排序方式">
+        <option value="newest">最新优先</option><option value="oldest">最早优先</option><option value="pt_desc">PT 降序</option><option value="pt_asc">PT 升序</option>
+      </select>
+      <button type="button" id="history-clear" class="btn btn-ghost" style="height:32px;padding:0 9px;font-size:11px;" onclick="clearHistoryFilters()">清空</button>
+    </div>
+    <div id="history-summary" class="history-summary" aria-live="polite"></div>
+    <div id="history-list" class="modal-body history-list"></div>
+    <div class="modal-foot history-foot">
+      <span id="history-range" class="mono">--</span>
+      <div class="history-pager">
+        <button type="button" id="history-prev" class="btn btn-ghost" onclick="historyPage(-1)">上一页</button>
+        <span id="history-page" class="mono">-- / --</span>
+        <button type="button" id="history-next" class="btn btn-ghost" onclick="historyPage(1)">下一页</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- 对局历史图片查看器（结算截图 / MAKA 评分证据） -->
+<div id="history-image-viewer" class="image-viewer" onclick="if(event.target===this) closeHistoryImage()" role="dialog" aria-modal="true" aria-label="对局截图">
+  <img id="history-image" src="" alt="">
+  <div class="image-viewer-bar">
+    <span id="history-image-caption"></span>
+    <button type="button" class="btn btn-ghost" style="padding:4px 9px;font-size:11px;" onclick="closeHistoryImage()">关闭</button>
+  </div>
+</div>
+
 <div id="toast" class="toast"></div>
 
 <script src="bridge.js"></script>
@@ -1591,6 +1750,7 @@ function toggleTooltips() {
 let latestState = null;
 let lastSeenGameResultId = null;
 let settingsHydrated = false;
+const historyUi = { open: false, page: 1, requestSeq: 0, data: null, facetsKey: '', searchTimer: 0 };
 const lastFingerprints = {
   models: '',
   reaction: '',
@@ -2917,6 +3077,240 @@ function onBrowserButton() {
   sendAction('start_browser');
 }
 
+function historySigned(value, suffix = '') {
+  if (value === null || value === undefined) return '--';
+  const n = Number(value);
+  if (!Number.isFinite(n)) return '--';
+  return `${n > 0 ? '+' : ''}${n}${suffix}`;
+}
+
+function historyTierText(context) {
+  const ctx = context || {};
+  if (ctx.tier === null || ctx.tier === undefined) return '';
+  return Number(ctx.tier) === 0 ? '不降智' : `降智 L${Number(ctx.tier)}`;
+}
+
+function renderHistoryFacets(data) {
+  const tiers = (data.facets && data.facets.tiers) || [];
+  const key = JSON.stringify(tiers);
+  if (historyUi.facetsKey !== key) {
+    historyUi.facetsKey = key;
+    const select = document.getElementById('history-tier');
+    if (select) {
+      select.innerHTML = '<option value="">全部降智档位</option>' + tiers.map(t =>
+        `<option value="${Number(t)}">${Number(t) === 0 ? '不降智' : `降智 L${Number(t)}`}</option>`
+      ).join('');
+    }
+  }
+  const tierSelect = document.getElementById('history-tier');
+  if (tierSelect && data.filters) tierSelect.value = data.filters.tier === null ? '' : String(data.filters.tier);
+}
+
+function renderHistoryPayload(data) {
+  const list = document.getElementById('history-list');
+  const summary = data.summary || {};
+  const total = Number(data.total || 0);
+  const allCount = Number(data.all_count || 0);
+  const count = Number(summary.count || 0);
+  const sub = document.getElementById('history-title-sub');
+  if (sub) sub.textContent = `${allCount} 场已完成 · 当前筛出 ${count} 场 · 仅本机可查`;
+
+  const avgRank = summary.avg_rank === null || summary.avg_rank === undefined ? '--' : Number(summary.avg_rank).toFixed(2);
+  const totalPt = summary.total_pt || 0;
+  const avgPt = summary.avg_pt === null || summary.avg_pt === undefined ? '--' : Number(summary.avg_pt).toFixed(1);
+  const ptClass = v => Number(v) > 0 ? ' pos' : (Number(v) < 0 ? ' neg' : '');
+  const summaryEl = document.getElementById('history-summary');
+  if (summaryEl) {
+    summaryEl.innerHTML = [
+      ['对局数', `${count}`, `全部 ${allCount} 场`],
+      ['平均顺位', avgRank, summary.best_rank ? `最佳第 ${summary.best_rank} 名` : '暂无顺位'],
+      ['累计 PT', historySigned(totalPt), `筛出 ${count} 场`],
+      ['场均 PT', avgPt === '--' ? '--' : historySigned(avgPt), '按已记录段位分变动'],
+    ].map(([label, val, note], idx) =>
+      `<div class="history-stat"><div class="hs-label">${label}</div><div class="hs-val mono${idx >= 2 ? ptClass(idx === 2 ? totalPt : Number(avgPt)) : ''}" style="font-family:inherit;">${escHtml(val)}</div><div class="hs-sub">${escHtml(note)}</div></div>`
+    ).join('');
+  }
+
+  if (!list) return;
+  if (!Array.isArray(data.items) || !data.items.length) {
+    list.innerHTML = `<div class="history-empty">${allCount === 0
+      ? '还没有已完成的对局记录。<br>正常打完一局后，结算会自动出现在这里。'
+      : '没有符合当前筛选条件的对局。<br>可以调整关键词、顺位、日期或降智档位。'}</div>`;
+  } else {
+    list.innerHTML = data.items.map(item => {
+      const rank = Number(item.rank) || 0;
+      const ctx = item.context || {};
+      const tierText = historyTierText(ctx);
+      const pt = item.rank_pt_delta;
+      const ptClass = pt === null || pt === undefined ? '' : (Number(pt) > 0 ? ' pos' : (Number(pt) < 0 ? ' neg' : ''));
+      const tags = [];
+      if (ctx.model_name) tags.push(`<span class="history-tag" title="${escHtml(ctx.model_name)}">${escHtml(ctx.model_name)}</span>`);
+      if (tierText) tags.push(`<span class="history-tag tier">${escHtml(tierText)}</span>`);
+      if (!ctx.model_name && !tierText) tags.push('<span class="history-tag">模型 / 降智档位未记录</span>');
+      if (ctx.game_mode) tags.push(`<span class="history-tag">${escHtml(ctx.game_mode)}</span>`);
+      const balanceParts = [];
+      if (item.level_score_before !== null && item.level_score_before !== undefined &&
+          item.level_score_after !== null && item.level_score_after !== undefined) {
+        balanceParts.push(`段位分余额 ${item.level_score_before} → ${item.level_score_after}`);
+      } else if (item.level_score_after !== null && item.level_score_after !== undefined) {
+        balanceParts.push(`段位分余额 ${item.level_score_after}`);
+      }
+      if (item.level_changed) balanceParts.push('段位等级已变化');
+      const players = (item.players || []).map(p => {
+        const pRank = Number(p.rank) || 0;
+        const pTd = (p.grading_score === null || p.grading_score === undefined)
+          ? '' : `<div class="hp-pt mono">${escHtml(historySigned(p.grading_score, ' PT'))}</div>`;
+        const pScore = (p.final_score === null || p.final_score === undefined) ? '--' : `${p.final_score} 点`;
+        return `<div class="history-player${p.is_self ? ' is-self' : ''}">
+          <div class="hp-rank">${p.is_self ? '我方 · ' : ''}${pRank ? `第 ${pRank} 名` : '顺位 --'}</div>
+          <div class="hp-score mono">${escHtml(pScore)}</div>${pTd}
+        </div>`;
+      }).join('');
+      const actions = [];
+      if (item.settlement_screenshot) {
+        actions.push(`<button type="button" class="btn btn-ghost" onclick="openHistoryImage('${item.result_id}','settlement','${escHtml(item.date)} ${escHtml(item.time)} 对局结算')">查看结算截图</button>`);
+      }
+      return `<article class="history-item">
+        <div class="history-row">
+          <div class="history-rank" data-rank="${rank}" title="第 ${rank} 名">${rank ? `${rank}位` : '--'}</div>
+          <div class="history-main">
+            <div class="history-date mono">${escHtml(item.date)} ${escHtml(item.time)}</div>
+            <div class="history-tags">${tags.join('')}</div>
+          </div>
+          <div class="history-metrics">
+            <div class="history-metric"><div class="hm-label">最终点数</div><div class="hm-val mono">${item.final_score === null || item.final_score === undefined ? '--' : escHtml(`${item.final_score} 点`)}</div></div>
+            <div class="history-metric"><div class="hm-label">段位分变动（PT）</div><div class="hm-val mono${ptClass}">${escHtml(historySigned(pt, ' PT'))}</div></div>
+          </div>
+        </div>
+        <div class="history-subrow">
+          <span class="history-balance mono">${escHtml(balanceParts.join(' · '))}</span>
+          <div class="history-actions">${actions.join('')}</div>
+        </div>
+        ${players ? `<div class="history-players">${players}</div>` : ''}
+      </article>`;
+    }).join('');
+  }
+
+  const range = document.getElementById('history-range');
+  const start = total ? (Number(data.page) - 1) * Number(data.page_size) + 1 : 0;
+  const end = total ? Math.min(total, start + Number(data.page_size) - 1) : 0;
+  if (range) range.textContent = total ? `显示第 ${start}–${end} 场，共 ${total} 场` : '共 0 场';
+  const pageNode = document.getElementById('history-page');
+  if (pageNode) pageNode.textContent = `${data.page || 1} / ${data.total_pages || 0}`;
+  const prev = document.getElementById('history-prev');
+  const next = document.getElementById('history-next');
+  if (prev) prev.disabled = !data.has_prev;
+  if (next) next.disabled = !data.has_next;
+}
+
+async function loadGameHistory(page = historyUi.page || 1) {
+  const list = document.getElementById('history-list');
+  const seq = ++historyUi.requestSeq;
+  historyUi.page = Math.max(1, Number(page) || 1);
+  const params = new URLSearchParams();
+  const value = id => (document.getElementById(id)?.value || '').trim();
+  const q = value('history-q');
+  if (q) params.set('q', q);
+  const rank = value('history-rank');
+  if (rank) params.set('rank', rank);
+  const tier = value('history-tier');
+  if (tier !== '') params.set('tier', tier);
+  const date = value('history-date');
+  if (date) params.set('date', date);
+  const sort = value('history-sort');
+  if (sort) params.set('sort', sort);
+  params.set('page', String(historyUi.page));
+  if (list) {
+    list.classList.add('history-loading');
+    if (!historyUi.data) list.innerHTML = '<div class="history-empty">正在读取对局历史…</div>';
+  }
+  try {
+    const response = await fetch(`/api/game_history?${params.toString()}`, { cache: 'no-store' });
+    const data = await response.json().catch(() => null);
+    if (!response.ok || !data || !data.ok) {
+      throw new Error((data && data.error) || (response.status === 403 ? '历史记录仅本机可查' : '读取历史失败'));
+    }
+    if (seq !== historyUi.requestSeq) return;
+    historyUi.data = data;
+    historyUi.page = data.page || 1;
+    renderHistoryFacets(data);
+    renderHistoryPayload(data);
+  } catch (err) {
+    if (seq !== historyUi.requestSeq) return;
+    if (list) list.innerHTML = `<div class="history-empty">${escHtml(err && err.message ? err.message : '读取历史失败')}</div>`;
+    const range = document.getElementById('history-range');
+    if (range) range.textContent = '读取失败';
+  } finally {
+    if (seq === historyUi.requestSeq && list) list.classList.remove('history-loading');
+  }
+}
+
+function openHistoryModal() {
+  historyUi.open = true;
+  const modal = document.getElementById('history-modal');
+  if (modal) modal.classList.add('open');
+  loadGameHistory(1);
+  setTimeout(() => { const q = document.getElementById('history-q'); if (q) q.focus(); }, 80);
+}
+
+function closeHistoryModal() {
+  historyUi.open = false;
+  historyUi.requestSeq += 1;
+  clearTimeout(historyUi.searchTimer);
+  const modal = document.getElementById('history-modal');
+  if (modal) modal.classList.remove('open');
+  closeHistoryImage();
+}
+
+function clearHistoryFilters() {
+  ['history-q', 'history-rank', 'history-date', 'history-sort'].forEach(id => {
+    const el = document.getElementById(id);
+    if (el) el.value = id === 'history-sort' ? 'newest' : '';
+  });
+  const tier = document.getElementById('history-tier');
+  if (tier) tier.value = '';
+  clearTimeout(historyUi.searchTimer);
+  loadGameHistory(1);
+}
+
+function historyPage(delta) {
+  const data = historyUi.data;
+  if (!data) return;
+  const target = Number(data.page || 1) + Number(delta || 0);
+  if (target < 1 || target > Number(data.total_pages || 0)) return;
+  loadGameHistory(target);
+}
+
+function openHistoryImage(resultId, kind, caption) {
+  const viewer = document.getElementById('history-image-viewer');
+  const image = document.getElementById('history-image');
+  const captionNode = document.getElementById('history-image-caption');
+  if (!viewer || !image) return;
+  image.src = `/api/game_history/image?result_id=${encodeURIComponent(resultId)}&kind=${encodeURIComponent(kind || 'settlement')}&t=${Date.now()}`;
+  image.alt = caption || '对局结算截图';
+  if (captionNode) captionNode.textContent = caption || '对局截图';
+  viewer.classList.add('open');
+}
+
+function closeHistoryImage() {
+  const viewer = document.getElementById('history-image-viewer');
+  const image = document.getElementById('history-image');
+  if (viewer) viewer.classList.remove('open');
+  if (image) { image.removeAttribute('src'); image.alt = ''; }
+}
+
+const historySearchInput = document.getElementById('history-q');
+if (historySearchInput) {
+  historySearchInput.addEventListener('input', () => {
+    clearTimeout(historyUi.searchTimer);
+    historyUi.searchTimer = setTimeout(() => { if (historyUi.open) loadGameHistory(1); }, 260);
+  });
+}
+['history-rank', 'history-tier', 'history-date', 'history-sort'].forEach(id => {
+  const el = document.getElementById(id);
+  if (el) el.addEventListener('change', () => { if (historyUi.open) loadGameHistory(1); });
+});
+
 function renderState(data) {
   latestState = data;
   const st = data.status || {};
@@ -3093,7 +3487,11 @@ bindSchedPlansUi();
 const logViewInit = document.getElementById('log-view');
 if (logViewInit) logViewInit.addEventListener('scroll', onLogViewScroll, { passive: true });
 document.addEventListener('keydown', ev => {
-  if (ev.key === 'Escape' && logDrawerOpen) closeLogDrawer();
+  if (ev.key !== 'Escape') return;
+  const viewer = document.getElementById('history-image-viewer');
+  if (viewer && viewer.classList.contains('open')) { closeHistoryImage(); return; }
+  if (historyUi.open) { closeHistoryModal(); return; }
+  if (logDrawerOpen) closeLogDrawer();
 });
 // 设置弹窗：没有保存按钮，所有修改在完成编辑后自动保存并立即生效。
 const settingsModalNode = document.getElementById('settings-modal');

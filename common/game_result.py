@@ -173,6 +173,7 @@ class GameResultTracker:
         seat: int | None,
         game_flow_id: str | None = None,
         screenshot: bytes | None = None,
+        context: dict | None = None,
     ) -> dict | None:
         """Persist the current settlement once a completed game flow ends."""
         with self._lock:
@@ -199,6 +200,14 @@ class GameResultTracker:
             # doesn't provide it, expose the raw level-score difference instead.
             rank_pt_delta = grading if grading is not None else level_delta
             result_id = time.strftime("%Y%m%d_%H%M%S") + "_" + uuid.uuid4().hex[:8]
+            context_snapshot = None
+            if isinstance(context, dict):
+                allowed = (
+                    "model_type", "model_file", "ai_randomize_enabled",
+                    "ai_randomize_level", "mode_id", "game_mode",
+                )
+                projected = {key: context[key] for key in allowed if key in context}
+                context_snapshot = projected or None
             record = {
                 "schema": SCHEMA,
                 "result_id": result_id,
@@ -222,6 +231,7 @@ class GameResultTracker:
                     "gold": self_entry.get("gold") if self_entry else None,
                 },
                 "players": ordered,
+                "context": context_snapshot,
                 "level_change_source": active.get("level_change_source"),
                 "raw": {
                     "end_result": active.get("end_result"),

@@ -27,6 +27,7 @@ from bot_manager import BotManager, mjai_reaction_2_guide
 from common import utils
 from common.lan_str import LAN_OPTIONS
 from common.log_helper import LOGGER, LogHelper
+from common.game_history import get_history_image_path, query_game_history
 from common.mj_helper import GameInfo, MJAI_AKA_DORAS, MJAI_TILES_34, MjaiType
 from common.scheduler import PlanValidationError as _SchedulePlanError
 from common.scheduler import normalize_plans as _normalize_schedule_plans
@@ -1045,6 +1046,39 @@ class ModernWebGUI:
                         LOGGER.error("Log stream endpoint failed: %s", exc)
                         payload = {"ok": False, "error": "log unavailable"}
                     self._send_json(payload)
+                    return
+
+                if parsed_path in ("/api/game_history", "/api/game_history/image"):
+                    # Local match history (and screenshots) are desktop-only,
+                    # like /api/logs.  No raw protocol payloads are returned.
+                    if not self._is_local_client():
+                        self._send_json({"ok": False, "error": "history is local only"},
+                                        HTTPStatus.FORBIDDEN)
+                        return
+                    game_dir = utils.sub_file(Folder.LOG, "game_results")
+                    maka_dir = utils.sub_file(Folder.LOG, "maka_rating")
+                    if parsed_path == "/api/game_history":
+                        try:
+                            payload = query_game_history(
+                                game_dir, maka_dir, urlparse(self.path).query)
+                        except Exception as exc:  # pylint: disable=broad-except
+                            LOGGER.warning("Game history query failed: %s", exc)
+                            payload = {"ok": False, "error": "history unavailable"}
+                        self._send_json(payload)
+                        return
+                    query = parse_qs(urlparse(self.path).query)
+                    result_id = (query.get("result_id") or [""])[0]
+                    kind = (query.get("kind") or ["settlement"])[0]
+                    try:
+                        image_path = get_history_image_path(
+                            game_dir, maka_dir, result_id, kind)
+                    except Exception as exc:  # pylint: disable=broad-except
+                        LOGGER.warning("Game history image lookup failed: %s", exc)
+                        image_path = None
+                    if image_path is None:
+                        self.send_error(HTTPStatus.NOT_FOUND)
+                        return
+                    self._send_bytes(image_path.read_bytes(), "image/png", "no-store")
                     return
 
                 if parsed_path == "/api/watch/frame":

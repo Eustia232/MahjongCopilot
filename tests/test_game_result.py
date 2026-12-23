@@ -172,6 +172,27 @@ class GameResultTrackerTests(unittest.TestCase):
         self.assertEqual(second["self"]["rank_pt_delta"], -55)
         self.assertEqual(len((self.out / "history.jsonl").read_text(encoding="utf-8").splitlines()), 2)
 
+    def test_result_snapshot_records_whitelisted_model_and_tier_context(self):
+        self.tracker.observe(end_msg([{"seat": 1, "totalPoint": 22222, "gradingScore": 33}]))
+        rec = self.tracker.finalize(
+            seat=1, screenshot=None,
+            context={
+                "model_type": "Local", "model_file": "zc211_test.pth",
+                "ai_randomize_enabled": True, "ai_randomize_level": 3,
+                "mode_id": 5, "game_mode": "MJ4P",
+                "secret": "must-not-be-copied",
+            },
+        )
+        self.assertEqual(rec["context"], {
+            "model_type": "Local", "model_file": "zc211_test.pth",
+            "ai_randomize_enabled": True, "ai_randomize_level": 3,
+            "mode_id": 5, "game_mode": "MJ4P",
+        })
+        self.assertNotIn("secret", rec["context"])
+        # Snapshot survives reload for future history filtering even when the
+        # user changes settings before querying.
+        self.assertEqual(GameResultTracker(self.out).get_latest_result()["context"]["ai_randomize_level"], 3)
+
     def test_bot_manager_wires_finalize_and_browser_screenshot(self):
         bm = BotManager.__new__(BotManager)
         bm.browser = SimpleNamespace(is_running=lambda: True, screen_shot=lambda: b"\x89PNGshot")

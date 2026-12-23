@@ -94,6 +94,9 @@ class Positions:
         (6.825, 6.8),     # 点击好感度礼物?
     ]
     BACK = (0.6, 0.68)     # top-left back arrow on shop/submenus
+    # Centered gold confirmation in the "forced offline due to inactivity"
+    # dialog which can sit above the game-over screen. Escape does not close it.
+    CONFIRM_CENTER = (8.09, 5.81)
     MENUS = [
         (11.5, 2.75),   # Ranked 段位场
     ]
@@ -857,7 +860,14 @@ class Automation:
             yield ActionStepDelay(random.uniform(0.8,1.3))
             yield ActionStepKey("Escape")
             yield ActionStepDelay(random.uniform(0.8,1.4))
-            if recovery_cycles % 2 == 0:
+            if recovery_cycles % 3 == 0:
+                # Some blocking canvas dialogs (e.g. forced offline after
+                # inactivity) ignore Escape and only accept their centered
+                # gold confirm button.
+                for step in self.steps_randomized_move_click(*Positions.CONFIRM_CENTER):
+                    yield step
+                yield ActionStepDelay(random.uniform(1.0,1.8))
+            elif recovery_cycles % 2 == 0:
                 for step in self.steps_randomized_move_click(*Positions.BACK):
                     yield step
                 yield ActionStepDelay(random.uniform(1.0,1.8))

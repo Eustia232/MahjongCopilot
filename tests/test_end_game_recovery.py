@@ -59,6 +59,19 @@ class EndGameRecoveryTests(unittest.TestCase):
         self.assertEqual(list(automation._end_game_iter()), [])
         self.assertEqual(automation.ui_state, UiState.MAIN_MENU)
 
+    def test_forced_offline_dialog_gets_centered_confirm_click(self):
+        automation = self._automation(matches_after=5)
+        targets = []
+        automation.steps_randomized_move_click = lambda x, y: (
+            targets.append((x, y)) or [ActionStepClick(1)])
+        steps = list(automation._end_game_iter())
+        self.assertEqual(automation.ui_state, UiState.MAIN_MENU)
+        self.assertIn(auto_mod.Positions.CONFIRM_CENTER, targets[2:])
+        self.assertIn(auto_mod.Positions.BACK, targets[2:])
+        # First two clicks remain bounded settlement OK attempts.
+        self.assertEqual(targets[:2], [auto_mod.Positions.GAMEOVER[0]] * 2)
+        self.assertEqual(len([s for s in steps if isinstance(s, ActionStepKey)]), 3)
+
     def test_key_step_calls_executor_keyboard_with_blocking(self):
         calls = []
         task = AutomationTask.__new__(AutomationTask)
