@@ -68,6 +68,49 @@ class GameVisual:
         self.temp_dict = {}
         """ image template dict {ImgTemp: (image_file, mask_file), ...}"""
         self._load_imgs()
+
+    def has_gameover_confirm(self) -> bool:
+        """Detect the gold settlement confirm button in the game-over screen.
+
+        The button is a bright yellow rounded rectangle around the normalized
+        16:9 ``Positions.GAMEOVER[0]`` coordinate.  Checking its color signature
+        lets the end-game automation safely keep clicking the real confirmation
+        after the result-view animation finishes, instead of abandoning that
+        button after two early attempts and clicking unrelated UI forever.
+        """
+        img_bytes = self.browser.screen_shot()
+        if img_bytes is None:
+            return False
+        try:
+            img_input = Image.open(io.BytesIO(img_bytes)).convert("RGB")
+            w, h = img_input.size
+            if w <= 0 or h <= 0:
+                return False
+            # GAMEOVER[0] in 16x9 client coordinates: (14.35, 8.12).
+            cx = int(round(w * 14.35 / 16.0))
+            cy = int(round(h * 8.12 / 9.0))
+            half_w = max(2, int(round(w * 0.055)))
+            half_h = max(2, int(round(h * 0.04)))
+            box = (max(0, cx - half_w), max(0, cy - half_h),
+                   min(w, cx + half_w), min(h, cy + half_h))
+            crop = img_input.crop(box)
+            if crop.width <= 0 or crop.height <= 0:
+                return False
+            raw = crop.tobytes()
+            total = len(raw) // 3
+            if total <= 0:
+                return False
+            yellow = 0
+            for i in range(0, len(raw), 3):
+                r, g, b = raw[i], raw[i + 1], raw[i + 2]
+                # Bright cream/gold button body.  The lobby screenshot has
+                # ~5% such pixels in this region; the result button has ~66%.
+                if r >= 180 and g >= 150 and 50 <= b <= 190 and r >= g and (r - b) >= 50:
+                    yellow += 1
+            return (yellow / total) >= 0.30
+        except Exception as e:  # pylint: disable=broad-except
+            LOGGER.debug("Game-over confirm visual check failed: %s", e)
+            return False
         
     def _load_imgs(self) -> None:
         """ load all template images"""

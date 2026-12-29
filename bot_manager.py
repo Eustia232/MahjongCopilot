@@ -441,6 +441,51 @@ class BotManager:
         self._reset_runtime_after_browser_stop()
         self._clear_quick_stop_runtime()
 
+    def recover_stuck_entry(self, attempt:int, last_attempt:bool=False) -> str:
+        """Actively recover a scheduler session that is not entering a game.
+
+        Called by SchedulerService only after its 0.5s watchdog reports no
+        progress for 60s.  Scheduler-owned runtime forces stay bound so the
+        user's saved automation / auto-join preferences are never changed.
+        First re-arm a stalled lobby task; on the final bounded attempt, if
+        the page still has not recovered, restart the browser.
+        """
+        try:
+            if self.is_in_game():
+                return "in_game"
+        except Exception:  # pylint: disable=broad-except
+            pass
+        if not self.browser.is_running():
+            self.start_browser()
+            return "start_browser"
+        if not last_attempt:
+            automation = getattr(self, "automation", None)
+            rearm = getattr(automation, "rearm_stuck_lobby_task", None)
+            if callable(rearm):
+                try:
+                    action = str(rearm() or "none")
+                    if action != "none":
+                        LOGGER.info("Scheduler recovery attempt %d: %s", attempt, action)
+                        return action
+                except Exception as exc:  # pylint: disable=broad-except
+                    LOGGER.warning("Scheduler soft recovery failed: %s", exc)
+            return "none"
+
+        LOGGER.warning(
+            "Scheduler recovery attempt %d: restarting browser after stalled entry",
+            attempt,
+        )
+        try:
+            if self.browser.is_running():
+                self.browser.stop(True)
+        except Exception as exc:  # pylint: disable=broad-except
+            LOGGER.warning("Scheduler recovery browser stop failed: %s", exc)
+        self.pending_browser_shutdown = False
+        self.game_exception = None
+        self._reset_runtime_after_browser_stop()
+        self.start_browser()
+        return "restart_browser"
+
     def _reset_runtime_after_browser_stop(self):
         """Clear page-bound state even when WebSocket close callbacks are lost."""
         self.game_state = None

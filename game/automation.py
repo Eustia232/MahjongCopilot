@@ -831,8 +831,10 @@ class Automation:
         
     def _end_game_iter(self) -> Iterator[ActionStep]:
         # generate action steps for exiting a match until main menu tested
-        exit_clicks = 0
+        blind_exit_clicks = 0
+        confirm_clicks = 0
         recovery_cycles = 0
+        max_confirm_clicks = int(getattr(self, "END_GAME_CONFIRM_MAX_CLICKS", 12))
         while True:
             res, diff = self.g_v.comp_temp(ImgTemp.MAIN_MENU)
             if res:     # stop on main menu
@@ -840,15 +842,40 @@ class Automation:
                 self.ui_state = UiState.MAIN_MENU
                 break
 
-            if exit_clicks < 2:
-                # Bounded attempts at the settlement OK/continue button.
-                # Repeatedly clicking this coordinate in the lobby can open
-                # the shop or another submenu.
+            # The result-view animation can keep the confirm button hidden or
+            # inactive for the first few seconds.  The old implementation spent
+            # its only two clicks there, then spent minutes pressing Escape /
+            # Back while the real button stayed visible in the bottom-right.
+            # Probe the button itself so we can safely keep clicking it while
+            # it is present, without blindly clicking lobby coordinates forever.
+            confirm_visible = False
+            probe = getattr(self.g_v, "has_gameover_confirm", None)
+            if callable(probe):
+                try:
+                    confirm_visible = bool(probe())
+                except Exception as exc:  # pylint: disable=broad-except
+                    LOGGER.debug("Settlement confirm visual check failed: %s", exc)
+
+            if confirm_visible and confirm_clicks < max_confirm_clicks:
+                confirm_clicks += 1
+                LOGGER.debug(
+                    "Visual sees settlement confirm; clicking (%d/%d)",
+                    confirm_clicks, max_confirm_clicks,
+                )
+                yield ActionStepDelay(random.uniform(0.6, 1.1))
+                x, y = Positions.GAMEOVER[0]
+                for step in self.steps_randomized_move_click(x, y):
+                    yield step
+                continue
+
+            if not confirm_visible and confirm_clicks == 0 and blind_exit_clicks < 2:
+                # Compatibility / animation grace period: keep the old two
+                # bounded blind attempts only until the button can be seen.
                 yield ActionStepDelay(random.uniform(2,3))
                 x,y = Positions.GAMEOVER[0]
                 for step in self.steps_randomized_move_click(x,y):
                     yield step
-                exit_clicks += 1
+                blind_exit_clicks += 1
                 continue
 
             # A popup, reward banner or accidental submenu can make the lobby
@@ -871,6 +898,14 @@ class Automation:
                 for step in self.steps_randomized_move_click(*Positions.BACK):
                     yield step
                 yield ActionStepDelay(random.uniform(1.0,1.8))
+
+    def rearm_stuck_lobby_task(self) -> str:
+        """Restart a stalled post-game or join task for scheduler self-healing."""
+        if self.ui_state == UiState.GAME_ENDING:
+            return "rearm_end_game" if self.automate_end_game() else "none"
+        if self.ui_state == UiState.MAIN_MENU:
+            return "rearm_join_game" if self.automate_join_game() else "none"
+        return "none"
             
     def automate_join_game(self):
         """ Automate join next game """

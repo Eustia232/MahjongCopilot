@@ -226,6 +226,11 @@ class FakeBM:
         if self.browser.running:
             self.browser.stop(True)
 
+    def recover_stuck_entry(self, attempt, last_attempt=False):
+        action = "restart_browser" if last_attempt else "rearm_end_game"
+        self.actions.append(f"recover:{attempt}:{action}")
+        return action
+
 
 class TestSchedulerService(SchedulerService):
     def __init__(self, bm, st, log_root):
@@ -851,13 +856,23 @@ class ServiceStateMachineTests(unittest.TestCase):
         self.assertTrue(any(e["kind"] == "entry_stuck" for e in snap["recent_events"]))
         self.assertIn("plan_id", json.dumps(snap["recent_events"], ensure_ascii=False))
 
-        # Retry decisions happen per backoff; after 3 retries + 15s -> ERROR
+        # Retry decisions happen per backoff.  The final retry restarts the
+        # browser and gets a cold-start grace period before ERROR is declared.
         for _ in range(3):
             retry_at = svc._next_retry_at
             self.assertIsNotNone(retry_at)
             self._tick(retry_at)
             self.assertEqual(svc._phase, PHASE_WAITING)
+        self.assertEqual(
+            [a for a in bm.actions if a.startswith("recover:")],
+            ["recover:1:rearm_end_game", "recover:2:rearm_end_game",
+             "recover:3:restart_browser"],
+        )
+        waiting_status = svc.get_status()
+        self.assertEqual(waiting_status["recovery_count"], 3)
+        self.assertEqual(waiting_status["last_recovery_action"], "restart_browser")
         self.assertIsNotNone(svc._next_retry_at)
+        self.assertGreaterEqual((svc._next_retry_at - retry_at).total_seconds(), 60.0)
         self._tick(svc._next_retry_at)
 
         self.assertEqual(svc._phase, PHASE_ERROR)
@@ -871,6 +886,8 @@ class ServiceStateMachineTests(unittest.TestCase):
         self.assertTrue(status["error"])
         self.assertEqual(status["error_kind"], "entry")
         self.assertEqual(status["last_result"]["reason"], "entry_error")
+        self.assertEqual(status["recovery_count"], 3)
+        self.assertEqual(status["last_recovery_action"], "restart_browser")
         self.assertIn("下次", status["next_text"])
 
         # The next day's occurrence clears the error and starts a fresh session.
@@ -880,6 +897,29 @@ class ServiceStateMachineTests(unittest.TestCase):
         self.assertFalse(svc.get_status()["error"])
         self.assertTrue(bm.is_autojoin_effectively_enabled())
         self.assertFalse(st.auto_join_game)  # UI toggle remains untouched
+        self.assertEqual(svc.get_status()["recovery_count"], 0)
+        self.assertIsNone(svc.get_status()["last_recovery_action"])
+
+    def test_entry_recovery_progress_resets_retry_and_records_action(self):
+        st, bm, svc = self.st, self.bm, self.svc
+        st.schedule_enabled = True
+        st.schedule_plans = [games_plan("p", "08:00", 3)]
+        self._tick(dt(8, 0))
+        self._tick(dt(8, 1, 1))
+        self.assertEqual(svc._phase, PHASE_WAITING)
+        self._tick(svc._next_retry_at)
+        self.assertEqual(svc._entry_retries, 1)
+        self.assertEqual(svc._last_recovery_action, "rearm_end_game")
+        self.assertEqual(svc.get_status()["recovery_count"], 1)
+
+        bm.in_game = True
+        self._tick(dt(8, 2, 0))
+        self.assertEqual(svc._phase, PHASE_ON)
+        self.assertEqual(svc._entry_retries, 0)
+        self.assertIsNone(svc._next_retry_at)
+        status = svc.get_status()
+        self.assertEqual(status["recovery_count"], 1)
+        self.assertEqual(status["last_recovery_action"], "rearm_end_game")
 
     def test_polling_ticks_are_idempotent(self):
         st, bm, svc = self.st, self.bm, self.svc

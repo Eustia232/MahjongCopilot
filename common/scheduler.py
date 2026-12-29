@@ -414,6 +414,8 @@ class SchedulerService:
         self._error_msg: Optional[str] = None
         self._error_kind: Optional[str] = None
         self._entry_actions_started = False
+        self._recovery_count = 0
+        self._last_recovery_action: Optional[str] = None
         self._last_transition = ""
 
     # ----------------------------------------------------------------- lifecycle
@@ -606,6 +608,8 @@ class SchedulerService:
         self._next_retry_at = None
         self._error_msg = None
         self._error_kind = None
+        self._recovery_count = 0
+        self._last_recovery_action = None
         if self._phase != PHASE_OFF:
             self._phase = PHASE_OFF
             self._last_transition = "->off (disabled)"
@@ -634,6 +638,8 @@ class SchedulerService:
         self._entry_retries = 0
         self._error_msg = None
         self._error_kind = None
+        self._recovery_count = 0
+        self._last_recovery_action = None
         if self._phase != PHASE_OFF:
             self._phase = PHASE_OFF
             self._last_transition = f"->off ({reason})"
@@ -669,6 +675,8 @@ class SchedulerService:
         self._error_msg = None
         self._error_kind = None
         self._entry_actions_started = False
+        self._recovery_count = 0
+        self._last_recovery_action = None
         try:
             self._prev_in_game = bool(self.bm.is_in_game())
         except Exception:  # pylint: disable=broad-except
@@ -836,21 +844,35 @@ class SchedulerService:
                     return
                 self._entry_retries += 1
                 attempt = self._entry_retries
+                last_attempt = attempt >= len(self.RETRY_BACKOFFS_S)
+                action = "none"
+                recover = getattr(self.bm, "recover_stuck_entry", None)
+                if callable(recover):
+                    try:
+                        action = str(recover(attempt, last_attempt=last_attempt) or "none")
+                    except Exception as exc:  # pylint: disable=broad-except
+                        action = "recovery_failed"
+                        LOGGER.error("Scheduler entry recovery failed: %s", exc, exc_info=True)
+                elif not browser_running:
+                    # Compatibility fallback for lightweight BotManager doubles.
+                    self.bm.start_browser()
+                    action = "start_browser"
+                self._recovery_count += 1
+                self._last_recovery_action = action
                 self._log_event("entry_retry", attempt=attempt,
                                 max_attempts=len(self.RETRY_BACKOFFS_S),
-                                idle_s=round(idle_s, 1))
-                # Non-intrusive recovery: relaunch a dead browser; otherwise
-                # only observe/log and wait for the user or auto-join.
-                if not browser_running:
-                    try:
-                        self.bm.start_browser()
-                    except Exception as exc:  # pylint: disable=broad-except
-                        LOGGER.error("Scheduler retry browser failed: %s", exc, exc_info=True)
+                                idle_s=round(idle_s, 1),
+                                recovery=action)
                 self.capture_diagnostics(reason=f"entry_retry_{attempt}")
                 if attempt < len(self.RETRY_BACKOFFS_S):
                     delay = self.RETRY_BACKOFFS_S[attempt]
                 else:
                     delay = 15.0
+                if action in ("restart_browser", "start_browser"):
+                    # A cold browser start normally needs tens of seconds to
+                    # log in and establish the game websocket.  Do not turn a
+                    # just-launched recovery browser into an immediate error.
+                    delay = max(delay, self.ENTRY_TIMEOUT_S + 15.0)
                 self._next_retry_at = now + timedelta(seconds=delay)
             if (self._phase == PHASE_WAITING and self._last_diag_at is not None
                     and (now - self._last_diag_at).total_seconds() >= self.DIAG_PERIODIC_INTERVAL_S):
@@ -1122,6 +1144,8 @@ class SchedulerService:
             "entry_retries": int(self._entry_retries),
             "max_retries": len(self.RETRY_BACKOFFS_S),
             "retry_at": _iso(self._next_retry_at) if phase == PHASE_WAITING else None,
+            "recovery_count": int(self._recovery_count),
+            "last_recovery_action": self._last_recovery_action,
             "last_progress_at": _iso(self._last_progress_at) if active_plan else None,
             "last_stop_reason": self._last_stop_reason,
             "last_transition": self._last_transition,

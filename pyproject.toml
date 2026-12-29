@@ -13,6 +13,7 @@ dependencies = [
     "riichi>=0.1.1",
     "pyinstaller",
     "pywebview==6.2.1",
+    "pystray>=0.19.5",
 ]
 
 [tool.uv]

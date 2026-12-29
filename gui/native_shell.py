@@ -17,10 +17,13 @@ from __future__ import annotations
 import json
 import os
 import sys
+import threading
 import time
 import urllib.request
 from pathlib import Path
 from typing import Any, Optional
+
+from .tray import TrayIcon
 
 APP_TITLE = "MahjongCopilot"
 WINDOW_WIDTH = 1220
@@ -28,6 +31,10 @@ WINDOW_HEIGHT = 820
 MIN_WIDTH = 960
 MIN_HEIGHT = 620
 BG_COLOR = "#0b0d12"
+TRAY_SHOW_TEXT = "显示主窗口"
+TRAY_EXIT_TEXT = "退出程序"
+TRAY_NOTIFY_TITLE = "已最小化到托盘"
+TRAY_NOTIFY_MESSAGE = "程序仍在后台运行，点击托盘图标可重新显示窗口。"
 
 
 def _notify_parent_shutdown(base_url: str) -> None:
@@ -50,12 +57,12 @@ def _notify_parent_shutdown(base_url: str) -> None:
         pass
 
 
-def _resource_icon() -> Optional[str]:
+def _resource_icon(name: str = "icon.ico") -> Optional[str]:
     if getattr(sys, "frozen", False):
         base = Path(sys.executable).resolve().parent
     else:
         base = Path(__file__).resolve().parents[1]
-    icon = base / "resources" / "icon.ico"
+    icon = base / "resources" / name
     return str(icon) if icon.is_file() else None
 
 
@@ -80,12 +87,18 @@ class WindowApi:
         # introspected/serialized for the JS bridge and would recurse forever.
         self._window: Any = None
         self._maximized = False
+        self._tray: Optional[TrayIcon] = None
+        self._tray_notified = False
+        self._hidden_to_tray = False
+        self._exiting = False
+        self._tray_lock = threading.RLock()
 
     def _bind(self, window: Any) -> None:
         self._window = window
         try:
             window.events.maximized += self._on_maximized
             window.events.restored += self._on_restored
+            window.events.closing += self._on_closing
         except Exception:  # pylint: disable=broad-except
             pass
 
@@ -94,6 +107,106 @@ class WindowApi:
 
     def _on_restored(self) -> None:
         self._maximized = False
+
+    def _on_closing(self) -> bool:
+        """Intercept Alt+F4 / system close and keep the process in the tray.
+
+        pywebview cancels FormClosing when a closing handler returns False.
+        Real exits (tray menu or parent shutdown) set ``_exiting`` first.
+        """
+        if self._exiting:
+            return True
+        self._hide_to_tray()
+        return False
+
+    def _ensure_tray_locked(self) -> Optional[TrayIcon]:
+        if self._tray is not None:
+            return self._tray
+        icon_path = _resource_icon("icon.png") or _resource_icon()
+        if not icon_path:
+            LOGGER.warning("Tray icon resource not found")
+            return None
+        try:
+            self._tray = TrayIcon(
+                APP_TITLE,
+                icon_path,
+                TRAY_SHOW_TEXT,
+                TRAY_EXIT_TEXT,
+                self._restore_from_tray,
+                self._exit_from_tray,
+            )
+        except Exception as e:  # pylint: disable=broad-exception-caught
+            LOGGER.error("Failed to create tray icon: %s", e, exc_info=True)
+            return None
+        return self._tray
+
+    def _hide_to_tray(self) -> None:
+        """Hide the native window while keeping the parent app and bots alive."""
+        with self._tray_lock:
+            if self._exiting or self._window is None:
+                return
+            tray = self._ensure_tray_locked()
+            if tray is None:
+                return
+            try:
+                self._window.hide()
+            except Exception as e:  # pylint: disable=broad-exception-caught
+                LOGGER.warning("Failed to hide window to tray: %s", e)
+                return
+            notify = not self._tray_notified
+            started = tray.show(
+                TRAY_NOTIFY_TITLE if notify else None,
+                TRAY_NOTIFY_MESSAGE if notify else None,
+            )
+            if not started:
+                # Never leave an unreachable hidden window behind.
+                try:
+                    self._window.show()
+                except Exception as e:  # pylint: disable=broad-exception-caught
+                    LOGGER.warning("Failed to restore window after tray error: %s", e)
+                return
+            if notify:
+                self._tray_notified = True
+            self._hidden_to_tray = True
+
+    def _restore_from_tray(self) -> None:
+        """Show, activate and (if previously maximized) maximize the window."""
+        with self._tray_lock:
+            if self._exiting or self._window is None:
+                return
+            try:
+                self._window.show()
+                if self._maximized:
+                    self._window.maximize()
+                self._hidden_to_tray = False
+            except Exception as e:  # pylint: disable=broad-exception-caught
+                LOGGER.warning("Failed to restore window from tray: %s", e)
+
+    def _exit_from_tray(self) -> None:
+        """Really close the shell; run_native_shell then shuts the parent down."""
+        with self._tray_lock:
+            if self._exiting:
+                return
+            self._exiting = True
+            self._hidden_to_tray = False
+            tray = self._tray
+            window = self._window
+        try:
+            if window is not None:
+                window.destroy()
+        except Exception as e:  # pylint: disable=broad-exception-caught
+            LOGGER.warning("Failed to destroy window from tray: %s", e)
+        finally:
+            if tray is not None:
+                tray.stop()
+
+    def _cleanup(self) -> None:
+        """Remove the tray icon when the shell's window loop is ending."""
+        with self._tray_lock:
+            self._exiting = True
+            tray = self._tray
+        if tray is not None:
+            tray.stop()
 
     def minimize(self) -> bool:
         if self._window is not None:
@@ -116,8 +229,8 @@ class WindowApi:
         return {"maximized": True}
 
     def close(self) -> bool:
-        if self._window is not None:
-            self._window.destroy()
+        """Title-bar close button: hide to tray instead of quitting."""
+        self._hide_to_tray()
         return True
 
 
@@ -155,7 +268,10 @@ def run_native_shell(url: str) -> int:
         webview.start(func=_on_started, gui="edgechromium", icon=icon,
                       debug=bool(os.environ.get("MJC_NATIVE_DEBUG")))
     finally:
-        _notify_parent_shutdown(base_url)
+        try:
+            api._cleanup()  # pylint: disable=protected-access
+        finally:
+            _notify_parent_shutdown(base_url)
     return 0
 
 
