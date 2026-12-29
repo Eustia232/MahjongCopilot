@@ -479,7 +479,17 @@ def read_log_stream_query(query: str) -> Dict[str, Any]:
 
 def build_state_snapshot(st, bm, *, is_local_request=True, lan_pin=None):
     with st._state_lock:
-        return _snapshot(st, bm, is_local_request=is_local_request, lan_pin=lan_pin)
+        runtime_overrides = (
+            st.get_runtime_overrides() if hasattr(st, "get_runtime_overrides") else {}
+        )
+        manual_st = st.manual_view() if hasattr(st, "manual_view") else st
+        snap = _snapshot(manual_st, bm, is_local_request=is_local_request, lan_pin=lan_pin)
+        if is_local_request and isinstance(snap, dict):
+            snap["runtime"] = {
+                "overrides": dict(runtime_overrides),
+                "active": bool(runtime_overrides),
+            }
+        return snap
 
 
 def _snapshot(
@@ -626,6 +636,11 @@ def _snapshot(
                     "belief_radar": _has_belief_radar_capability(bm),
                 },
             },
+            "instance": {
+                "name": utils.instance_name(),
+                "root": str(utils.instance_root()) if utils.is_instance_mode() else "",
+                "is_instance": utils.is_instance_mode(),
+            },
         },
         "models": _list_local_models(),
         "game": game_payload,
@@ -683,6 +698,14 @@ class InvalidSetting(ValueError):
     """A field-level error safe to return to clients."""
 
 
+def _base_get(st, key, default=None):
+    """Read persisted/manual Settings value (ignores scheduled runtime overlay)."""
+    getter = getattr(st, "base_value", None)
+    if callable(getter):
+        return getter(key, default)
+    return getattr(st, key, default)
+
+
 def validate_model(name, category):
     available = {m["name"]: m["category"] for m in _list_local_models()}
     if name not in available:
@@ -718,11 +741,12 @@ def pending_settings(st, req):
             if key in ("model_file", "model_file_3p") and value:
                 validate_model(value, "4p" if key == "model_file" else "3p")
             if key == "upstream_proxy":
-                if value == mask_proxy(st.upstream_proxy):
+                if value == mask_proxy(_base_get(st, "upstream_proxy", "") or ""):
                     continue
                 if "***:***@" in value:
                     raise InvalidSetting("stale proxy settings, reopen settings to refresh")
-            if key == "mjapi_model_select" and st.mjapi_models and value not in st.mjapi_models:
+            mjapi_models = _base_get(st, "mjapi_models", None) or []
+            if key == "mjapi_model_select" and mjapi_models and value not in mjapi_models:
                 raise InvalidSetting("invalid mjapi_model_select")
             if key in ("ms_url", "akagi_ot_url", "mjapi_url", "upstream_proxy") and (value or key == "ms_url"):
                 try:
@@ -747,9 +771,11 @@ def pending_settings(st, req):
             pending[key] = ""
         elif pending.get(key) == "":
             del pending[key]
-    if pending.get("delay_random_lower", st.delay_random_lower) > pending.get("delay_random_upper", st.delay_random_upper):
+    base_lower = _base_get(st, "delay_random_lower", 0)
+    base_upper = _base_get(st, "delay_random_upper", 0)
+    if pending.get("delay_random_lower", base_lower) > pending.get("delay_random_upper", base_upper):
         raise InvalidSetting("invalid delay range")
-    return {k: v for k, v in pending.items() if v != getattr(st, k)}
+    return {k: v for k, v in pending.items() if v != _base_get(st, k)}
 
 
 
@@ -1257,7 +1283,7 @@ class ModernWebGUI:
         return _Handler
 
     def _commit_settings(self, pending):
-        old = {key: getattr(self.st, key) for key in pending}
+        old = {key: _base_get(self.st, key) for key in pending}
         try:
             for key, value in pending.items():
                 setattr(self.st, key, value)

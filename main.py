@@ -16,7 +16,23 @@ You should have received a copy of the GNU General Public License
 along with this program.  If not, see <https://www.gnu.org/licenses/>.
 """
 
+import os
 import sys
+
+
+def _cli_value(argv, flag):
+    """Return a CLI option value (``--flag value`` or ``--flag=value``)."""
+    for index, item in enumerate(argv):
+        if item == flag:
+            if index + 1 >= len(argv) or str(argv[index + 1]).startswith("--"):
+                raise SystemExit(f"usage: {flag} <value>")
+            return argv[index + 1]
+        if item.startswith(flag + "="):
+            value = item.split("=", 1)[1]
+            if value:
+                return value
+            raise SystemExit(f"usage: {flag} <value>")
+    return None
 
 
 def main():
@@ -24,6 +40,13 @@ def main():
     # Lightweight native WebView2 shell child (spawned by ModernWebGUI).
     # Keep heavy imports inside the normal branch so the shell starts fast.
     if "--native-shell" in sys.argv:
+        instance = os.environ.get("MAHJONGCOPILOT_INSTANCE")
+        if instance:
+            from common import utils
+            try:
+                utils.configure_instance(instance)
+            except ValueError:
+                pass
         from gui.native_shell import run_native_shell
         idx = sys.argv.index("--native-shell")
         if idx + 1 >= len(sys.argv):
@@ -34,6 +57,17 @@ def main():
     from common.log_helper import LogHelper
     from common.settings import Settings
     from bot_manager import BotManager
+
+    instance = _cli_value(sys.argv, "--instance") or os.environ.get("MAHJONGCOPILOT_INSTANCE")
+    if instance:
+        try:
+            utils.configure_instance(instance)
+            utils.acquire_instance_lock()
+        except (ValueError, utils.InstanceAlreadyRunning) as exc:
+            print(f"[MahjongCopilot] {exc}", file=sys.stderr)
+            raise SystemExit(2) from exc
+        os.environ["MAHJONGCOPILOT_INSTANCE"] = utils.instance_name()
+        print(f"[MahjongCopilot] 实例: {utils.instance_name()}  (数据目录: {utils.instance_root()})")
 
     LogHelper.config_logging()
     setting = Settings()

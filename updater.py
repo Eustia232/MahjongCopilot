@@ -235,7 +235,10 @@ class Updater:
         
     def start_update(self):
         """ Call batch command to start update and then restart main program """
-        
+        if utils.is_instance_mode():
+            LOGGER.warning("实例模式下已禁用应用内自动更新，请在主安装中手动更新")
+            return
+
         if sys.platform == "win32":
             exec_path = sys.executable
             exec_name = os.path.basename(exec_path)

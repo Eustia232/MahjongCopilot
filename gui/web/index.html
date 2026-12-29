@@ -753,6 +753,12 @@
   .num-unit { font-size: 11px; color: var(--muted); font-weight: 600; padding-right: 2px; }
   .plan-days-row { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; padding-top: 2px; }
   .plan-mini-label { font-size: 11px; color: var(--muted); font-weight: 600; margin-right: 2px; }
+  .plan-exec-row {
+    display: flex; align-items: center; flex-wrap: wrap; gap: 8px;
+    margin-top: 4px; padding-top: 6px; border-top: 1px dashed var(--border);
+  }
+  .plan-exec-row label { display: inline-flex; align-items: center; gap: 5px; font-size: 11px; color: var(--muted); font-weight: 600; }
+  .plan-exec-row select { width: auto; max-width: 170px; padding: 5px 8px; font-size: 11.5px; border-radius: 8px; }
   .day-chips { display: inline-flex; gap: 4px; flex-wrap: wrap; }
   .day-chip {
     min-width: 28px; height: 26px; padding: 0 6px; border-radius: 8px;
@@ -1096,6 +1102,7 @@
     <header class="topbar">
       <div class="top-left">
         <span class="brand-title">MahjongCopilot</span>
+        <span id="pill-instance" class="pill mono" style="display:none;"></span>
         <span id="pill-mitm" class="pill mono"><span class="dot"></span>MITM</span>
         <span id="pill-bot" class="pill mono"><span class="dot"></span>AI</span>
         <span id="pill-dev" class="pill mono" style="display:none;"></span>
@@ -1546,6 +1553,9 @@
       </div>
 
       <div id="tab-schedule" class="tab-pane">
+        <div class="sched-tip" style="padding:0 0 10px;">
+          <b>手动与定时分开：</b>「常规与外观 / AI 模型 / 自动与拟人」中的设置是<b>手动执行</b>的默认值；每个定时计划可在下方单独覆盖无头模式、4P 模型、AI 变笨档位、硬件无头与 MAKA，未覆盖项跟随手动设置，计划结束后恢复手动设置。
+        </div>
         <div class="sched-master">
           <div>
             <div class="sched-master-title">启用定时托管</div>
@@ -1560,7 +1570,7 @@
         </button>
         <div class="sched-tip">
           <b>玩法：</b>每场从开始时间独立计时，到条件后关闭浏览器并结束本轮自动打牌，下一场到点会自动再启动。定时任务运行期间强制自动打牌与自动加入，不改动设置中的这两个开关。
-          到点时若还在对局，可自选「打完本局再停」或「立即停止」；若下一场先到点，新计划会直接接管。
+          到点时若还在对局，可自选「打完本局再停」或「立即停止」；若下一场先到点，新计划会直接接管。定时运行期间不套用手动「自动停止」限制。
         </div>
       </div>
     </div>
@@ -1907,7 +1917,43 @@ function schedRuleShort(p) {
   return `打到${cross ? '次日 ' : ' '}${p.end_time || '--:--'} 结束`;
 }
 function schedPlanSummary(p) {
-  return `${schedDaysText(p.days)} ${p.time} · ${schedRuleShort(p)}${p.enabled ? '' : ' · 已暂停'}`;
+  const exec = schedExecSummary(p);
+  return `${schedDaysText(p.days)} ${p.time} · ${schedRuleShort(p)}${p.enabled ? '' : ' · 已暂停'}${exec ? ' · ' + exec : ''}`;
+}
+function schedExecSummary(p) {
+  const parts = [];
+  if (typeof p.headless_mode === 'boolean') parts.push('无头' + (p.headless_mode ? '开' : '关'));
+  if (typeof p.hardware_headless === 'boolean') parts.push('硬件无头' + (p.hardware_headless ? '开' : '关'));
+  if (p.model_file) parts.push('模型:' + p.model_file);
+  if (Number.isInteger(p.ai_randomize_level)) parts.push('变笨:' + (p.ai_randomize_level === 0 ? '关' : p.ai_randomize_level));
+  if (typeof p.auto_maka_rating === 'boolean') parts.push('MAKA' + (p.auto_maka_rating ? '开' : '关'));
+  return parts.join(' · ');
+}
+function schedBoolOptions(value) {
+  return `<option value=""${value === null || typeof value !== 'boolean' ? ' selected' : ''}>跟随手动</option>
+    <option value="1"${value === true ? ' selected' : ''}>开启</option>
+    <option value="0"${value === false ? ' selected' : ''}>关闭</option>`;
+}
+function schedAiOptions(value) {
+  let html = `<option value=""${Number.isInteger(value) ? '' : ' selected'}>跟随手动</option>`;
+  html += `<option value="0"${value === 0 ? ' selected' : ''}>关闭</option>`;
+  for (let i = 1; i <= 5; i += 1) {
+    html += `<option value="${i}"${value === i ? ' selected' : ''}>${i} 档</option>`;
+  }
+  return html;
+}
+function schedModelOptions(selected) {
+  const models = ((typeof latestState !== 'undefined' && latestState && latestState.models) || [])
+    .filter(m => modelCategory(m) === '4p');
+  let html = `<option value=""${selected ? '' : ' selected'}>跟随手动</option>`;
+  for (const m of models) {
+    html += `<option value="${escHtml(m.name)}"${m.name === selected ? ' selected' : ''}>${escHtml(m.name)}</option>`;
+  }
+  // Keep an unknown saved filename visible instead of silently resetting it.
+  if (selected && !models.some(m => m.name === selected)) {
+    html += `<option value="${escHtml(selected)}" selected>${escHtml(selected)}（未找到）</option>`;
+  }
+  return html;
 }
 function schedTimePickerHtml(kind, value, small = false) {
   const [hh, mm] = String(value || '00:00').split(':');
@@ -1990,6 +2036,14 @@ function renderPlanCard(p, idx) {
     <div class="plan-days-row">
       <span class="plan-mini-label">重复</span>
       <div class="day-chips">${days}</div>
+    </div>
+    <div class="plan-exec-row">
+      <span class="plan-mini-label">定时专属</span>
+      <label>无头<select data-field="exec-headless" aria-label="计划无头模式">${schedBoolOptions(p.headless_mode)}</select></label>
+      <label>4P模型<select data-field="exec-model" aria-label="计划 4P 模型">${schedModelOptions(p.model_file)}</select></label>
+      <label>变笨<select data-field="exec-ai" aria-label="计划 AI 变笨档位">${schedAiOptions(p.ai_randomize_level)}</select></label>
+      <label>硬件无头<select data-field="exec-hw" aria-label="计划硬件无头">${schedBoolOptions(p.hardware_headless)}</select></label>
+      <label>MAKA<select data-field="exec-maka" aria-label="计划自动 MAKA">${schedBoolOptions(p.auto_maka_rating)}</select></label>
     </div>
   </div>`;
 }
@@ -2091,6 +2145,20 @@ function bindSchedPlansUi() {
     } else if (field === 'games' || field === 'dur-h' || field === 'dur-m') {
       syncSchedNumbers(card, p);
       updateSchedPlanHeader(p.id);
+    } else if (field === 'exec-headless' || field === 'exec-hw' || field === 'exec-maka') {
+      const keyMap = {
+        'exec-headless': 'headless_mode',
+        'exec-hw': 'hardware_headless',
+        'exec-maka': 'auto_maka_rating',
+      };
+      p[keyMap[field]] = el.value === '' ? null : el.value === '1';
+      updateSchedPlanHeader(p.id);
+    } else if (field === 'exec-model') {
+      p.model_file = el.value || '';
+      updateSchedPlanHeader(p.id);
+    } else if (field === 'exec-ai') {
+      p.ai_randomize_level = el.value === '' ? null : parseInt(el.value, 10);
+      updateSchedPlanHeader(p.id);
     }
   });
   wrap.addEventListener('input', ev => {
@@ -2117,6 +2185,11 @@ function hydrateSchedPlans(cfg) {
       days: Array.isArray(p.days) ? p.days.map(Number).filter(d => d >= 0 && d <= 6) : [0, 1, 2, 3, 4, 5, 6],
       enabled: p.enabled !== false,
       finish_game: p.finish_game !== false,
+      headless_mode: typeof p.headless_mode === 'boolean' ? p.headless_mode : null,
+      hardware_headless: typeof p.hardware_headless === 'boolean' ? p.hardware_headless : null,
+      auto_maka_rating: typeof p.auto_maka_rating === 'boolean' ? p.auto_maka_rating : null,
+      model_file: typeof p.model_file === 'string' ? p.model_file : '',
+      ai_randomize_level: Number.isInteger(p.ai_randomize_level) ? p.ai_randomize_level : null,
     };
   });
   renderSchedPlans();
@@ -2134,6 +2207,8 @@ function addSchedPlan() {
     id: schedNewId(), time, mode: 'games', games: 3, duration_minutes: 120,
     end_time: schedTimeAdd(time, 120), days: [0, 1, 2, 3, 4, 5, 6],
     enabled: true, finish_game: true,
+    headless_mode: null, hardware_headless: null, auto_maka_rating: null,
+    model_file: '', ai_randomize_level: null,
   });
   renderSchedPlans();
   const cards = document.querySelectorAll('#sched-plans .plan-card');
@@ -2150,6 +2225,11 @@ function collectSchedPlans() {
     if (p.mode === 'games') out.games = Number(p.games);
     else if (p.mode === 'duration') out.duration_minutes = Number(p.duration_minutes);
     else out.end_time = p.end_time;
+    if (typeof p.headless_mode === 'boolean') out.headless_mode = p.headless_mode;
+    if (typeof p.hardware_headless === 'boolean') out.hardware_headless = p.hardware_headless;
+    if (typeof p.auto_maka_rating === 'boolean') out.auto_maka_rating = p.auto_maka_rating;
+    if (p.model_file) out.model_file = p.model_file;
+    if (Number.isInteger(p.ai_randomize_level)) out.ai_randomize_level = p.ai_randomize_level;
     return out;
   });
 }
@@ -3316,6 +3396,13 @@ function renderState(data) {
   const st = data.status || {};
   const cfg = data.settings || {};
   const plat = (data.meta && data.meta.platform) || {};
+  const inst = (data.meta && data.meta.instance) || {};
+  const instPill = document.getElementById('pill-instance');
+  if (instPill) {
+    instPill.style.display = inst.name ? 'inline-flex' : 'none';
+    instPill.textContent = inst.name ? `实例 ${inst.name}` : '';
+  }
+  document.title = inst.name ? `MahjongCopilot [${inst.name}]` : 'MahjongCopilot';
 
   const gr = data.last_game_result;
   if (gr && gr.result_id) {

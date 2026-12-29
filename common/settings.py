@@ -4,6 +4,7 @@ import json
 import os
 import tempfile
 import zipfile
+from contextlib import contextmanager
 from functools import lru_cache
 import threading
 from pathlib import Path
@@ -50,7 +51,7 @@ def model_category(path) -> str:
 
 
 def local_model_files():
-    root = Path(utils.sub_file(".", utils.Folder.MODEL))
+    root = utils.sub_folder(utils.Folder.MODEL)
     return sorted(p for p in root.glob("*.pth") if p.is_file() and p.resolve().parent == root)
 
 
@@ -62,11 +63,29 @@ def recommended_model(saved):
     return min(available, default="mortal.pth")
 
 
+class _ManualSettingsView:
+    """Attribute proxy exposing only persisted/manual Settings values."""
+
+    def __init__(self, settings: "Settings") -> None:
+        object.__setattr__(self, "_settings", settings)
+
+    def __getattr__(self, name):
+        settings = object.__getattribute__(self, "_settings")
+        values = object.__getattribute__(settings, "__dict__")
+        if name in values:
+            return values[name]
+        return getattr(settings, name)
+
+
 class Settings:
     """ Settings class to load and save settings to json file"""
     def __init__(self, json_file:str=DEFAULT_SETTING_FILE) -> None:
-        self._json_file = Path(utils.sub_file(".", json_file))
+        self._json_file = utils.instance_file(json_file)
         self._state_lock = threading.RLock()
+        # Runtime-only overlay for scheduled sessions.  Saved settings and UI
+        # forms always use the base values in __dict__; reads via attributes
+        # (``st.headless_mode`` etc.) see active session overrides.
+        self._runtime_overrides: dict = {}
         self._settings_dict:dict = self.load_json()        
         # read settings or set default values
         # variable names must match keys in json, for saving later
@@ -97,7 +116,16 @@ class Settings:
         self.auto_maka_rating:bool = self._get_value("auto_maka_rating", False, self.valid_bool)
         self.ms_url:str = self._get_value("ms_url", "https://game.maj-soul.com/1/",self.valid_url)
         self.enable_chrome_ext:bool = self._get_value("enable_chrome_ext", False, self.valid_bool)
-        self.mitm_port:int = self._get_value("mitm_port", 10999, self.valid_mitm_port)
+        if utils.is_instance_mode():
+            # Each profile gets a persistent, non-conflicting local proxy port.
+            saved_port = self._settings_dict.get("mitm_port")
+            if (isinstance(saved_port, int) and not isinstance(saved_port, bool)
+                    and self.valid_mitm_port(saved_port) and utils.is_port_free(saved_port)):
+                self.mitm_port = saved_port
+            else:
+                self.mitm_port = utils.find_free_port(10999)
+        else:
+            self.mitm_port:int = self._get_value("mitm_port", 10999, self.valid_mitm_port)
         self.upstream_proxy:str = self._get_value("upstream_proxy","")  # mitm upstream proxy server e.g. http://ip:port
         self.enable_proxinject:bool = self._get_value("enable_proxinject", False, self.valid_bool)
         self.inject_process_name:str = self._get_value("inject_process_name", "jantama_mahjongsoul")
@@ -180,6 +208,55 @@ class Settings:
 
         self.save_json()
         LOGGER.info("Settings initialized and saved to %s", self._json_file)
+
+    # ------------------------------------------------------------------ runtime overlay
+    def __getattribute__(self, name):
+        if not name.startswith("_"):
+            values = object.__getattribute__(self, "__dict__")
+            overrides = values.get("_runtime_overrides")
+            if overrides and name in overrides:
+                return overrides[name]
+        return object.__getattribute__(self, name)
+
+    def set_runtime_overrides(self, overrides: dict) -> dict:
+        """Replace runtime-only overrides; returns the previous mapping."""
+        with self._state_lock:
+            old = dict(self._runtime_overrides)
+            self._runtime_overrides = {
+                str(k): v for k, v in dict(overrides or {}).items()
+                if not str(k).startswith("_")
+            }
+            return old
+
+    def clear_runtime_overrides(self) -> dict:
+        """Drop runtime overrides; saved/manual values become visible again."""
+        with self._state_lock:
+            old = dict(self._runtime_overrides)
+            self._runtime_overrides = {}
+            return old
+
+    def get_runtime_overrides(self) -> dict:
+        with self._state_lock:
+            return dict(self._runtime_overrides)
+
+    def base_value(self, key: str, default=None):
+        """Read the persisted/manual value, ignoring runtime overrides."""
+        return object.__getattribute__(self, "__dict__").get(key, default)
+
+    def manual_view(self):
+        """Read-only settings view that always exposes persisted/manual values."""
+        return _ManualSettingsView(self)
+
+    @contextmanager
+    def manual_context(self):
+        """Temporarily expose manual values on this object (RLock protected)."""
+        with self._state_lock:
+            saved = self._runtime_overrides
+            self._runtime_overrides = {}
+            try:
+                yield self
+            finally:
+                self._runtime_overrides = saved
         
     def load_json(self) -> dict:
         """ Load settings from json file into dict"""

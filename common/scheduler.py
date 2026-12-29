@@ -176,6 +176,29 @@ def normalize_plan(raw: Any, label: str = "") -> dict[str, Any]:
 
     plan["days"] = days
     plan["enabled"] = enabled
+
+    # Optional per-plan execution profile overrides.  Absent/empty means
+    # "follow the manual/default setting"; only explicit values are persisted.
+    for key in ("headless_mode", "hardware_headless", "auto_maka_rating"):
+        if key in raw and raw[key] not in (None, ""):
+            if not isinstance(raw[key], bool):
+                raise PlanValidationError(_err(label, f"{key} 格式无效"))
+            plan[key] = raw[key]
+    for key in ("model_file", "model_file_3p"):
+        if key in raw and raw[key] not in (None, ""):
+            value = raw[key]
+            if not isinstance(value, str):
+                raise PlanValidationError(_err(label, f"{key} 格式无效"))
+            name = value.strip()
+            if (not name or "/" in name or "\\" in name or Path(name).name != name
+                    or name in (".", "..")):
+                raise PlanValidationError(_err(label, f"{key} 必须是本地模型文件名"))
+            plan[key] = name
+    if "ai_randomize_level" in raw and raw["ai_randomize_level"] not in (None, ""):
+        level = raw["ai_randomize_level"]
+        if not _is_int(level) or not 0 <= level <= 5:
+            raise PlanValidationError(_err(label, "AI 变笨档位必须是 0–5 的整数"))
+        plan["ai_randomize_level"] = level
     return plan
 
 
@@ -266,6 +289,25 @@ def plan_rule_text(plan: dict[str, Any]) -> str:
     if mode == PLAN_UNTIL:
         return f"打到{'次日 ' if _until_crosses_midnight(plan) else ' '}{plan.get('end_time', '--:--')} 结束"
     return ""
+
+
+def plan_exec_text(plan: dict[str, Any]) -> str:
+    """Human-readable summary of optional execution-profile overrides."""
+    parts: list[str] = []
+    if "headless_mode" in plan:
+        parts.append("无头:" + ("开" if plan["headless_mode"] else "关"))
+    if "hardware_headless" in plan:
+        parts.append("硬件无头:" + ("开" if plan["hardware_headless"] else "关"))
+    if "model_file" in plan:
+        parts.append("4P模型:" + str(plan["model_file"]))
+    if "model_file_3p" in plan:
+        parts.append("3P模型:" + str(plan["model_file_3p"]))
+    if "ai_randomize_level" in plan:
+        level = int(plan["ai_randomize_level"])
+        parts.append("变笨:" + ("关" if level == 0 else str(level)))
+    if "auto_maka_rating" in plan:
+        parts.append("MAKA:" + ("开" if plan["auto_maka_rating"] else "关"))
+    return " · ".join(parts)
 
 
 def plan_days_text(days: Any) -> str:
@@ -437,6 +479,34 @@ class SchedulerService:
         """Wake the service early (after a settings change or game event)."""
         self._wake_event.set()
 
+    # ------------------------------------------------- runtime profile hooks
+    def _start_browser_for_session(self) -> None:
+        """Start browser in scheduler context (compatible with light doubles)."""
+        start = getattr(self.bm, "start_browser", None)
+        if not callable(start):
+            return
+        try:
+            start(source="scheduler")
+        except TypeError:
+            # Lightweight fakes/tests define start_browser() without kwargs.
+            start()
+
+    def _apply_plan_runtime(self, plan: dict[str, Any]) -> None:
+        apply = getattr(self.bm, "apply_schedule_runtime", None)
+        if callable(apply):
+            try:
+                apply(plan)
+            except Exception as exc:  # pylint: disable=broad-except
+                LOGGER.warning("Scheduler apply runtime overrides failed: %s", exc)
+
+    def _clear_plan_runtime(self, reason: str) -> None:
+        clear = getattr(self.bm, "clear_schedule_runtime", None)
+        if callable(clear):
+            try:
+                clear(reason)
+            except Exception as exc:  # pylint: disable=broad-except
+                LOGGER.warning("Scheduler clear runtime overrides failed: %s", exc)
+
     def _run(self) -> None:
         while not self._stop_event.is_set():
             try:
@@ -586,6 +656,8 @@ class SchedulerService:
     # ----------------------------------------------------------------- actions
     def _handle_disabled(self, now: datetime) -> None:
         had_state = bool(self._session_active or self._active_plan_id or self._phase != PHASE_OFF)
+        if had_state:
+            self._clear_plan_runtime("disabled")
         if getattr(self.bm, "pending_browser_shutdown", False):
             try:
                 self.bm.cancel_browser_shutdown()
@@ -616,6 +688,7 @@ class SchedulerService:
 
     def _release_session(self, reason: str) -> None:
         """Stop scheduling control without touching the user's manual run."""
+        self._clear_plan_runtime(reason)
         pending_cancelled = False
         if getattr(self.bm, "pending_browser_shutdown", False):
             try:
@@ -664,6 +737,7 @@ class SchedulerService:
         self._active_plan = dict(plan)
         self._active_plan_index = idx
         self._active_occurrence = occurrence
+        self._apply_plan_runtime(plan)
         self._session_started_at = now
         self._games_done = 0
         self._entry_retries = 0
@@ -719,7 +793,7 @@ class SchedulerService:
             LOGGER.error("Scheduler acquire_session_forces failed: %s", exc, exc_info=True)
         try:
             if not self.bm.browser.is_running():
-                self.bm.start_browser()
+                self._start_browser_for_session()
         except Exception as exc:  # pylint: disable=broad-except
             LOGGER.error("Scheduler start_browser failed: %s", exc, exc_info=True)
             self._error_msg = f"启动浏览器失败: {exc}"
@@ -819,7 +893,7 @@ class SchedulerService:
                 self._log_event("browser_restart", reason="browser_not_running",
                                 plan_id=plan["id"])
                 try:
-                    bm.start_browser()
+                    self._start_browser_for_session()
                 except Exception as exc:  # pylint: disable=broad-except
                     LOGGER.error("Scheduler restart browser failed: %s", exc, exc_info=True)
 
@@ -855,7 +929,7 @@ class SchedulerService:
                         LOGGER.error("Scheduler entry recovery failed: %s", exc, exc_info=True)
                 elif not browser_running:
                     # Compatibility fallback for lightweight BotManager doubles.
-                    self.bm.start_browser()
+                    self._start_browser_for_session()
                     action = "start_browser"
                 self._recovery_count += 1
                 self._last_recovery_action = action
@@ -885,6 +959,7 @@ class SchedulerService:
         if self._last_progress_at is not None:
             idle_s = max(0.0, (now - self._last_progress_at).total_seconds())
         plan = self._active_plan or {}
+        self._clear_plan_runtime("entry_error")
         idx = self._active_plan_index
         if plan:
             self._last_result = {
@@ -958,6 +1033,7 @@ class SchedulerService:
 
     def _finish_stop_now(self, now: datetime, plan: Optional[dict[str, Any]], reason: str) -> None:
         plan = plan or {}
+        self._clear_plan_runtime(reason)
         idx = self._active_plan_index
         self._last_result = {
             "plan_id": plan.get("id"),
@@ -1089,6 +1165,7 @@ class SchedulerService:
             item["label"] = f"计划 {i + 1}"
             item["rule_text"] = plan_rule_text(plan)
             item["short_text"] = plan_short_text(plan)
+            item["exec_text"] = plan_exec_text(plan)
             item["days_text"] = plan_days_text(plan.get("days", []))
             item["next_at"] = _iso(per_plan_next.get(plan["id"]))
             item["is_active"] = bool(active_plan is not None and plan["id"] == active_plan["id"])
@@ -1127,6 +1204,7 @@ class SchedulerService:
             "active_plan_label": active_label,
             "active_plan": dict(active_plan) if active_plan else None,
             "active_rule_text": plan_rule_text(active_plan) if active_plan else "",
+            "active_exec_text": plan_exec_text(active_plan) if active_plan else "",
             "session_started_at": _iso(self._session_started_at) if active_plan else None,
             "deadline_at": _iso(deadline) if active_plan else None,
             "games_done": int(self._games_done),
@@ -1190,6 +1268,9 @@ class SchedulerService:
             else:
                 progress = f"已打 {self._games_done} 局"
             text = f"定时：托管中 · {label}（{plan_short_text(active_plan)}） · {progress}"
+            exec_text = plan_exec_text(active_plan)
+            if exec_text:
+                text += f" · {exec_text}"
             if manual_missing:
                 text += f" · 手动关闭: {'/'.join(manual_missing)}"
             return text

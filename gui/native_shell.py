@@ -26,6 +26,14 @@ from typing import Any, Optional
 from .tray import TrayIcon
 
 APP_TITLE = "MahjongCopilot"
+
+
+def _window_title() -> str:
+    """Window/tray title including the active multi-open instance name."""
+    instance = os.environ.get("MAHJONGCOPILOT_INSTANCE")
+    return f"{APP_TITLE} [{instance}]" if instance else APP_TITLE
+
+
 WINDOW_WIDTH = 1220
 WINDOW_HEIGHT = 820
 MIN_WIDTH = 960
@@ -128,7 +136,7 @@ class WindowApi:
             return None
         try:
             self._tray = TrayIcon(
-                APP_TITLE,
+                _window_title(),
                 icon_path,
                 TRAY_SHOW_TEXT,
                 TRAY_EXIT_TEXT,
@@ -242,7 +250,7 @@ def run_native_shell(url: str) -> int:
     api = WindowApi(base_url)
     icon = _resource_icon()
     window = webview.create_window(
-        title=APP_TITLE,
+        title=_window_title(),
         url=base_url + "/?native_shell=1",
         js_api=api,
         width=WINDOW_WIDTH,

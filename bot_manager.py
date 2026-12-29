@@ -21,6 +21,7 @@ from common.lan_str import LanStr
 from common.scheduler import SchedulerService
 from common.game_result import GameResultTracker
 from common.maka_rating import MakaRatingWorker
+from common.run_profile import MODEL_OVERRIDE_KEYS, plan_runtime_overrides
 from common import utils
 from bot import Bot, get_bot
 from bot.local.belief_engine import BeliefNetSidecar
@@ -256,8 +257,12 @@ class BotManager:
         else:
             return None        
         
-    def start_browser(self):
-        """ Start the browser thread, open browser window """
+    def start_browser(self, source: str = "manual"):
+        """ Start the browser thread, open browser window.
+
+        ``source="manual"`` arms manual quick-stop limits; scheduler runs pass
+        ``source="scheduler"`` so manual one-shot limits never cut a plan short.
+        """
         ms_url = self.st.ms_url
         direct_ws = self._direct_ws_capture_enabled()
         proxy = None if direct_ws else self.mitm_server.proxy_str
@@ -272,7 +277,41 @@ class BotManager:
             capture_ws=direct_ws,
             hardware_headless=bool(getattr(self.st, "hardware_headless", True)),
         )
-        self._arm_quick_stop("browser_start")
+        if source == "manual":
+            self._arm_quick_stop("browser_start")
+        else:
+            self._clear_quick_stop_runtime()
+
+    def apply_schedule_runtime(self, plan: dict) -> dict:
+        """Install a scheduled plan's runtime-only Settings overrides.
+
+        Saved ``settings.json`` values (manual execution defaults) are never
+        modified.  Model changes request a bot reload; browser/model/automation
+        consumers read the overlay through normal ``self.st.<attr>`` access.
+        """
+        overrides = plan_runtime_overrides(plan)
+        old = self.st.get_runtime_overrides() if hasattr(self.st, "get_runtime_overrides") else {}
+        if hasattr(self.st, "set_runtime_overrides"):
+            self.st.set_runtime_overrides(overrides)
+        old_model = {k: v for k, v in old.items() if k in MODEL_OVERRIDE_KEYS}
+        new_model = {k: v for k, v in overrides.items() if k in MODEL_OVERRIDE_KEYS}
+        if old_model != new_model:
+            self.set_bot_update()
+        # Scheduled plans own their start/stop rules; do not let a stale manual
+        # quick-stop limit terminate a scheduled session.
+        self._clear_quick_stop_runtime()
+        LOGGER.info("Schedule runtime overrides applied: %s", overrides or "(manual defaults)")
+        return overrides
+
+    def clear_schedule_runtime(self, reason: str = "") -> None:
+        """Restore manual defaults when a scheduled session ends."""
+        old = self.st.get_runtime_overrides() if hasattr(self.st, "get_runtime_overrides") else {}
+        if hasattr(self.st, "clear_runtime_overrides"):
+            self.st.clear_runtime_overrides()
+        if any(key in MODEL_OVERRIDE_KEYS for key in old):
+            self.set_bot_update()
+        if old:
+            LOGGER.info("Schedule runtime overrides cleared (%s): %s", reason or "session_end", old)
 
     def _direct_ws_capture_enabled(self) -> bool:
         """Use Playwright's own WebSocket events when browser traffic can go direct.
@@ -456,7 +495,7 @@ class BotManager:
         except Exception:  # pylint: disable=broad-except
             pass
         if not self.browser.is_running():
-            self.start_browser()
+            self.start_browser(source="scheduler")
             return "start_browser"
         if not last_attempt:
             automation = getattr(self, "automation", None)

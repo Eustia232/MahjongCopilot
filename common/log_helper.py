@@ -2,6 +2,7 @@
 import datetime
 import logging
 import queue
+from . import utils
 from .utils import Folder, sub_file
 
 DEFAULT_LOGGER_NAME = 'majsoul_copilot'
@@ -33,7 +34,9 @@ class LogHelper:
             logger.addHandler(console_handler)
         
         if file:
-            file_name = file_prefix + '_' + dt_string() + '.log'
+            instance = utils.instance_name()
+            prefix = f"{file_prefix}_{instance}" if instance else file_prefix
+            file_name = prefix + '_' + dt_string() + '.log'
             LogHelper.log_file_name = sub_file(Folder.LOG, file_name)
             file_handler = logging.FileHandler(LogHelper.log_file_name, encoding='utf-8')
             file_handler.setLevel(logging.DEBUG)

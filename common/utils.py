@@ -4,6 +4,8 @@ no logging in this file because logging might not have been initialized yet
 
 from enum import Enum, auto
 import pathlib
+import re
+import socket
 import sys
 import ctypes
 import time
@@ -37,6 +39,177 @@ class Folder:
     UPDATE = "update"
     TEMP = 'temp'
     CHROME_EXT = 'chrome_ext'
+
+
+INSTANCES_DIR_NAME = "instances"
+INSTANCE_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$")
+# Runtime data isolated per --instance profile.  Read-only assets (models,
+# resources, liqi_proto, proxinject, chrome_ext, ...) stay shared in app_root.
+INSTANCE_MUTABLE_FOLDERS = frozenset({
+    Folder.BROWSER_DATA,
+    Folder.LOG,
+    Folder.MITM_CONF,
+    Folder.TEMP,
+    Folder.UPDATE,
+})
+
+_instance_name = None
+_instance_root = None
+_instance_lock_handle = None
+
+
+class InstanceAlreadyRunning(RuntimeError):
+    """Raised when another process already owns the selected instance profile."""
+
+
+def app_root() -> pathlib.Path:
+    """Return the immutable application root (exe dir when frozen, else cwd)."""
+    try:
+        # PyInstaller creates a temp folder and stores path in _MEIPASS
+        base_path = pathlib.Path(sys._MEIPASS).parent   # pylint: disable=W0212,E1101
+    except Exception:  # pylint: disable=broad-except
+        base_path = pathlib.Path('.')
+    return base_path.resolve()
+
+
+def configure_instance(name=None, *, instances_dir=None) -> pathlib.Path:
+    """Activate an isolated multi-open profile, or restore legacy mode.
+
+    ``name=None`` keeps the historical layout directly under :func:`app_root`.
+    Named instances live under ``<app_root>/instances/<name>/`` (or
+    ``instances_dir/<name>``) and own settings, browser data, logs, mitm config
+    and temp files.  Shared assets keep resolving from the application root.
+    """
+    global _instance_name, _instance_root
+    if name is None or str(name).strip() == "":
+        release_instance_lock()
+        _instance_name = None
+        _instance_root = None
+        return app_root()
+    raw = str(name)
+    if raw != raw.strip():
+        raise ValueError(
+            "实例名只能包含字母、数字、下划线和连字符，长度 1-32，且必须以字母或数字开头"
+        )
+    clean = raw
+    if not INSTANCE_NAME_RE.match(clean):
+        raise ValueError(
+            "实例名只能包含字母、数字、下划线和连字符，长度 1-32，且必须以字母或数字开头"
+        )
+    base = pathlib.Path(instances_dir).resolve() if instances_dir else (app_root() / INSTANCES_DIR_NAME)
+    root = (base / clean).resolve()
+    root.mkdir(parents=True, exist_ok=True)
+    _instance_name = clean
+    _instance_root = root
+    return root
+
+
+def instance_name():
+    """Return the active instance name, or None in legacy single-instance mode."""
+    return _instance_name
+
+
+def is_instance_mode() -> bool:
+    return _instance_name is not None
+
+
+def instance_root() -> pathlib.Path:
+    """Return the active instance data root, or app_root in legacy mode."""
+    return _instance_root if _instance_root is not None else app_root()
+
+
+def instance_file(filename) -> pathlib.Path:
+    """Resolve a file under the active instance root (absolute paths pass through)."""
+    path = pathlib.Path(filename)
+    if not path.is_absolute():
+        path = instance_root() / path
+    path.parent.mkdir(parents=True, exist_ok=True)
+    return path.resolve()
+
+
+def release_instance_lock():
+    """Release the current process's instance profile lock (if any)."""
+    global _instance_lock_handle
+    handle = _instance_lock_handle
+    _instance_lock_handle = None
+    if handle is None:
+        return
+    try:
+        if sys.platform == "win32":
+            import msvcrt
+            handle.seek(0)
+            msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+    except Exception:  # pylint: disable=broad-except
+        pass
+    try:
+        handle.close()
+    except Exception:  # pylint: disable=broad-except
+        pass
+
+
+def acquire_instance_lock():
+    """Prevent two processes from opening the same instance profile at once."""
+    global _instance_lock_handle
+    if not is_instance_mode():
+        return None
+    if _instance_lock_handle is not None:
+        return _instance_lock_handle
+    lock_path = instance_root() / ".instance.lock"
+    handle = open(lock_path, "a+b")
+    try:
+        handle.seek(0)
+        if not handle.read(1):
+            handle.write(b"\0")
+            handle.flush()
+        handle.seek(0)
+        if sys.platform == "win32":
+            import msvcrt
+            msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError as exc:
+        handle.close()
+        raise InstanceAlreadyRunning(
+            f"实例 '{_instance_name}' 已在运行（配置目录：{instance_root()}）"
+        ) from exc
+    _instance_lock_handle = handle
+    return handle
+
+
+def reset_instance_context():
+    """Test helper: release lock and return to legacy single-instance layout."""
+    configure_instance(None)
+
+
+def is_port_free(port: int, host: str = "127.0.0.1") -> bool:
+    """Return True when TCP ``host:port`` can be bound right now."""
+    if not isinstance(port, int) or not 1024 <= port <= 65535:
+        return False
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        try:
+            sock.bind((host, port))
+            return True
+        except OSError:
+            return False
+
+
+def find_free_port(preferred: int = 10999, host: str = "127.0.0.1",
+                   attempts: int = 200, step: int = 2) -> int:
+    """Find a free TCP port starting at *preferred* (odd offset stepping)."""
+    start = max(1024, int(preferred))
+    for index in range(max(1, int(attempts))):
+        candidate = start + index * step
+        if candidate > 65535:
+            break
+        if is_port_free(candidate, host):
+            return candidate
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        sock.bind((host, 0))
+        return int(sock.getsockname()[1])
 
 
 class GameClientType(Enum):
@@ -99,15 +272,13 @@ def error_to_str(error:Exception, lan:LanStr) -> str:
 
 def sub_folder(folder_name:str) -> pathlib.Path:
     """ return the subfolder Path, create it if not exists"""
-    try:
-        # PyInstaller creates a temp folder and stores path in _MEIPASS
-        base_path = pathlib.Path(sys._MEIPASS).parent   # pylint: disable=W0212,E1101
-    except Exception:  #pylint: disable=broad-except
-        base_path = pathlib.Path('.')
-        
+    if is_instance_mode() and folder_name in INSTANCE_MUTABLE_FOLDERS:
+        base_path = instance_root()
+    else:
+        base_path = app_root()
+
     subfolder = base_path / folder_name
-    if not subfolder.exists():
-        subfolder.mkdir(exist_ok=True)
+    subfolder.mkdir(parents=True, exist_ok=True)
     return subfolder.resolve()
 
 

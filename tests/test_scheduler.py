@@ -956,5 +956,56 @@ class ServiceStateMachineTests(unittest.TestCase):
         self.assertEqual(snap["schedule"]["plan_count"], 0)
 
 
+class RuntimeProfileHookTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.st = FakeSettings()
+        self.bm = FakeBM(self.st)
+        self.applied = []
+        self.cleared = []
+        self.bm.apply_schedule_runtime = lambda plan: self.applied.append(dict(plan))
+        self.bm.clear_schedule_runtime = lambda reason: self.cleared.append(reason)
+        self.svc = TestSchedulerService(self.bm, self.st, self.tmp.name)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def _tick(self, when):
+        self.svc._tick(when)
+
+    def test_apply_on_start_and_clear_on_duration_stop(self):
+        self.st.schedule_enabled = True
+        plan = duration_plan("prof", "08:00", 1, finish=False)
+        plan.update({"headless_mode": True, "model_file": "strong.pth", "ai_randomize_level": 0})
+        self.st.schedule_plans = [plan]
+        self._tick(dt(8, 0))
+        self.assertEqual(len(self.applied), 1)
+        self.assertEqual(self.applied[0]["id"], "prof")
+        self.assertTrue(self.applied[0]["headless_mode"])
+        self.assertIn("无头:开", self.svc.get_status()["active_exec_text"])
+        self.bm.in_game = True
+        self._tick(dt(8, 0, 30))
+        self._tick(dt(8, 1, 1))
+        self.assertIn("duration_reached", self.cleared)
+        self.assertEqual(self.svc.get_status()["active_exec_text"], "")
+
+    def test_new_plan_replaces_runtime_and_disable_clears(self):
+        self.st.schedule_enabled = True
+        first = games_plan("first", "08:00", 3)
+        first.update({"headless_mode": False})
+        second = games_plan("second", "09:00", 2)
+        second.update({"headless_mode": True, "ai_randomize_level": 3})
+        self.st.schedule_plans = [first, second]
+        self._tick(dt(8, 0))
+        self.assertEqual(self.applied[-1]["id"], "first")
+        self.bm.in_game = True
+        self._tick(dt(9, 0))
+        self.assertEqual(self.applied[-1]["id"], "second")
+        self.assertEqual(self.applied[-1]["ai_randomize_level"], 3)
+        self.st.schedule_enabled = False
+        self._tick(dt(9, 1))
+        self.assertIn("disabled", self.cleared)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
