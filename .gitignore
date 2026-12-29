@@ -27,4 +27,24 @@ MahjongCopilot.spec
 libriichi3p/*.pyd
 libriichi3p/*.so
 chrome_ext/
+
+# Mobile & ONNX build artifacts
+mobile/android/rust-encoder/target/
+mobile/android/.gradle/
+mobile/android/**/build/
+mobile/android/app/src/main/assets/models/
+mobile/android/app/src/main/jniLibs/
+*.onnx
+*.apk
+
+
+mobile/ios/rust-ios/target/
+mobile/ios/build_out/
+mobile/ios/Payload/
+mobile/ios/*.xcodeproj/
+*.ipa
+
+mobile/ios/Frameworks/
+
+
 .worktrees/

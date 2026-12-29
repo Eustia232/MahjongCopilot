@@ -1,0 +1,4 @@
+module MJCIosEncoder {
+    header "mjc_ios_encoder.h"
+    export *
+}

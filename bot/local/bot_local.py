@@ -1,56 +1,58 @@
 """ Bot Mortal Local """
 
-import threading
 from pathlib import Path
+import threading
 
-from bot.bot import BotMjai, GameMode
-from bot.local.engine import get_engine
-from common.log_helper import LOGGER
+from common.settings import model_category
 from common.utils import LocalModelException
+from common.log_helper import LOGGER
+from bot.local.engine import get_engine
+from bot.bot import BotMjai, GameMode
 
 
 class BotMortalLocal(BotMjai):
     """ Mortal model based mjai bot"""
-
-    def __init__(self, model_files: dict[GameMode, str]) -> None:
+    def __init__(self, model_files:dict[GameMode, str]) -> None:
         """ params:
         model_files(dicty): model files for different modes {mode, file_path}
         """
-        super().__init__("Local Mortal Bot")
-        self._supported_modes: list[GameMode] = []
+        super().__init__("Local Mortal Bot")   
+        self._supported_modes: list[GameMode] = []  
         self.model_files = model_files
-        self._engines: dict[GameMode, any] = {}
-        for k, v in model_files.items():
-            if not Path(v).exists() or not Path(v).is_file():
-                # test file exists
-                LOGGER.warning("Cannot find model file for mode %s:%s", k, v)
+        self._engines:dict[GameMode, any] = {}
+        problems = []
+        for mode, filename in model_files.items():
+            category = "3p" if mode == GameMode.MJ3P else "4p"
+            if not Path(filename).is_file():
+                problem = f"Missing {category} policy weight: {filename}"
+            elif (actual := model_category(filename)) != category:
+                raise LocalModelException(f"Expected {category} policy, selected {actual} model: {filename}")
             else:
-                if k == GameMode.MJ4P:
-                    try:
-                        self._engines[k] = get_engine(self.model_files[k])
-                    except Exception as e:
-                        LOGGER.warning("Cannot create engine for mode %s: %s", k, e, exc_info=True)
-                elif k == GameMode.MJ3P:
-                    # test import libraries for 3p
-                    try:
-                        import libriichi3p
-                        from bot.local.engine3p import get_engine as get_engine_3p
-                        self._engines[k] = get_engine_3p(self.model_files[k])
-                    except Exception as e:  # pylint: disable=broad-except
-                        LOGGER.warning("Cannot create engine for mode %s: %s", k, e, exc_info=True)
-        self._supported_modes = list(self._engines.keys())
+                try:
+                    loader = get_engine
+                    if mode == GameMode.MJ3P:
+                        from bot.local.engine3p import get_engine as loader
+                    self._engines[mode] = loader(filename)
+                    continue
+                except Exception as exc:
+                    problem = f"Cannot load {category} policy: {exc}"
+            LOGGER.warning("%s", problem)
+            problems.append(problem)
+        self._supported_modes = list(self._engines)
         if not self._supported_modes:
-            raise LocalModelException("No valid model files found")
+            raise LocalModelException("; ".join(problems) or "No policy weight configured")
 
         self.mjai_bot = None
-        self.ignore_next_turn_self_reach: bool = False
+        self.ignore_next_turn_self_reach:bool = False
         # thread lock for mjai.bot access
         # "mutable borrow" issue when running multiple methods at the same time        
         self.lock = threading.Lock()
-
-    @property
+    
+    @property 
     def supported_modes(self) -> list[GameMode]:
         return self._supported_modes
-
+    
+    
     def _get_engine(self, mode: GameMode):
         return self._engines.get(mode, None)
+    

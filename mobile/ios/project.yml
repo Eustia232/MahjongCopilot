@@ -1,0 +1,125 @@
+name: MahjongCopilot
+options:
+  bundleIdPrefix: com.mahjongcopilot
+  deploymentTarget:
+    iOS: "15.0"
+  xcodeVersion: "15.0"
+  createIntermediateGroups: true
+
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    IPHONEOS_DEPLOYMENT_TARGET: "15.0"
+    ARCHS: "arm64"
+    ONLY_ACTIVE_ARCH: "NO"
+    ENABLE_BITCODE: "NO"
+    TARGETED_DEVICE_FAMILY: "1,2"
+    # 专供无签名自签打包（AltStore / SideStore / Sideloadly / TrollStore）
+    CODE_SIGNING_ALLOWED: "NO"
+    CODE_SIGNING_REQUIRED: "NO"
+    CODE_SIGN_IDENTITY: ""
+    AD_HOC_CODE_SIGNING_ALLOWED: "YES"
+
+targets:
+  # 本地编译微软官方 onnxruntime-objc 静态框架（离线链接 onnxruntime.xcframework）
+  onnxruntime_objc:
+    type: framework
+    platform: iOS
+    deploymentTarget: "15.0"
+    sources:
+      - path: Frameworks/objc_pod/objectivec
+        excludes:
+          - "test/**"
+          - "include/**"
+      - path: Frameworks/objc_pod/objectivec/include
+        headerVisibility: public
+    settings:
+      base:
+        PRODUCT_NAME: onnxruntime_objc
+        PRODUCT_MODULE_NAME: onnxruntime_objc
+        PRODUCT_BUNDLE_IDENTIFIER: com.mahjongcopilot.ios.onnxruntime-objc
+        GENERATE_INFOPLIST_FILE: "YES"
+        MACH_O_TYPE: staticlib
+        DEFINES_MODULE: "YES"
+        CLANG_CXX_LANGUAGE_STANDARD: "c++17"
+        CLANG_ENABLE_OBJC_ARC: "YES"
+        HEADER_SEARCH_PATHS:
+          - "$(inherited)"
+          - "$(SRCROOT)/Frameworks/Headers"
+          - "$(SRCROOT)/Frameworks/onnxruntime.xcframework/ios-arm64/onnxruntime.framework/Headers"
+          - "$(SRCROOT)/Frameworks/objc_pod/objectivec"
+          - "$(SRCROOT)/Frameworks/objc_pod/objectivec/include"
+        OTHER_CFLAGS:
+          - "$(inherited)"
+          - "-Wno-error"
+        OTHER_CPLUSPLUSFLAGS:
+          - "$(inherited)"
+          - "-Wno-error"
+        CODE_SIGNING_ALLOWED: "NO"
+        CODE_SIGNING_REQUIRED: "NO"
+        CODE_SIGN_IDENTITY: ""
+    dependencies:
+      - framework: Frameworks/onnxruntime.xcframework
+        embed: false
+
+  MahjongCopilot:
+    type: application
+    platform: iOS
+    deploymentTarget: "15.0"
+    sources:
+      - path: Sources
+      - path: Resources/liqi_ws_hook.js
+        buildPhase: resources
+      - path: Resources/web
+        type: folder
+        buildPhase: resources
+      - path: Resources/models
+        type: folder
+        buildPhase: resources
+    settings:
+      base:
+        PRODUCT_NAME: MahjongCopilot
+        PRODUCT_BUNDLE_IDENTIFIER: com.mahjongcopilot.ios
+        INFOPLIST_FILE: Resources/Info.plist
+        MARKETING_VERSION: "0.7.1"
+        CURRENT_PROJECT_VERSION: "1"
+        GENERATE_INFOPLIST_FILE: "NO"
+        # 链接 Rust C-ABI 静态库与 modulemap 头文件目录
+        SWIFT_OBJC_BRIDGING_HEADER: "Frameworks/objc_pod/objectivec/include/onnxruntime.h"
+        SWIFT_INCLUDE_PATHS:
+          - "$(inherited)"
+          - "$(SRCROOT)/rust-ios/include"
+        HEADER_SEARCH_PATHS:
+          - "$(inherited)"
+          - "$(SRCROOT)/rust-ios/include"
+          - "$(SRCROOT)/Frameworks/Headers"
+          - "$(SRCROOT)/Frameworks/objc_pod/objectivec/include"
+        LIBRARY_SEARCH_PATHS:
+          - "$(inherited)"
+          - "$(SRCROOT)/rust-ios/target/aarch64-apple-ios/release"
+        OTHER_LDFLAGS:
+          - "$(inherited)"
+          - "-lmjc_ios_encoder"
+          - "-lc++"
+        CODE_SIGNING_ALLOWED: "NO"
+        CODE_SIGNING_REQUIRED: "NO"
+        CODE_SIGN_IDENTITY: ""
+    dependencies:
+      - target: onnxruntime_objc
+        embed: false
+      - framework: Frameworks/onnxruntime.xcframework
+        embed: false
+      - sdk: Accelerate.framework
+      - sdk: CoreML.framework
+      - sdk: Foundation.framework
+      - sdk: WebKit.framework
+
+schemes:
+  MahjongCopilot:
+    build:
+      targets:
+        MahjongCopilot: all
+    run:
+      config: Release
+    archive:
+      config: Release

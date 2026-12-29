@@ -1,0 +1,25 @@
+{
+  "name": "MahjongCopilot",
+  "short_name": "MahjongCopilot",
+  "description": "响应式日麻 AI 战术副屏与读牌雷达（localhost / HTTPS 可安装为 PWA）",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#0b0e14",
+  "theme_color": "#0b0e14",
+  "icons": [
+    {
+      "src": "icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "icon.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    }
+  ]
+}
