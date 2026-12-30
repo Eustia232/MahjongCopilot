@@ -480,12 +480,20 @@ class GameBrowser:
         if page is None:
             return
         now = time.time()
+        if now - float(check.get("last_probe_at") or 0.0) < 1.2:
+            return
+        check["last_probe_at"] = now
         try:
             probe = page.evaluate("""() => ({
-                hasView: (typeof view !== 'undefined') || (typeof window.view !== 'undefined'),
+                hasView: (() => {
+                    try { if (typeof view !== 'undefined') return true; } catch (e) {}
+                    try { return typeof window.view !== 'undefined'; } catch (e) { return false; }
+                })(),
                 len: document.documentElement ? document.documentElement.outerHTML.length : 0
             })""")
-        except Exception:
+        except Exception as exc:
+            if self._auto_login_status.get("state") == "pending":
+                LOGGER.warning("Auto-login probe failed: %s", exc)
             return
         has_view = bool(probe.get("hasView"))
         doc_len = int(probe.get("len") or 0)
@@ -501,9 +509,24 @@ class GameBrowser:
                 self._auto_login_status = {"state": "success", "message": "自动登录成功"}
             return
         if not check["attempted"]:
-            # Unity replaces/extends the tiny shell DOM once the login overlay
-            # has loaded (initial page is ~29KB, loaded login shell ~36KB).
-            if doc_len >= check["base_len"] + 1000 and now - check["started_at"] >= 3:
+            # Unity renders the login overlay inside the canvas, so DOM length
+            # is only a hint (network speed varies).  Also sample the login
+            # button region: the loading screen is nearly black there while
+            # the loaded login screen has a bright gold button.
+            ready = doc_len >= check["base_len"] + 1000
+            if not ready and now - check["started_at"] >= 3:
+                try:
+                    from io import BytesIO
+                    from PIL import Image
+                    png = page.screenshot(timeout=1500)
+                    img = Image.open(BytesIO(png)).convert("RGB")
+                    w, h = img.size
+                    box = (int(w * 0.66), int(h * 0.565), int(w * 0.82), int(h * 0.615))
+                    avg = sum(img.crop(box).resize((1, 1)).getpixel((0, 0))) / 3.0
+                    ready = avg >= 45
+                except Exception:  # pylint: disable=broad-except
+                    ready = False
+            if ready:
                 check["attempted"] = True
                 check["attempt_at"] = now
                 self._auto_login_status = {
