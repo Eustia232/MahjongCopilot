@@ -1609,8 +1609,12 @@
         <div class="field" style="margin:0;"><label>新档案名称（如：主号、小号）</label><input id="profile-new-name" type="text" maxlength="24" placeholder="输入自定义名称" autocomplete="off"></div>
         <button class="btn btn-primary" type="button" onclick="createProfile()">新建档案</button>
       </div>
+      <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:10px;">
+        <button class="btn btn-primary" type="button" onclick="startAllProfiles()">全部启动</button>
+        <button class="btn btn-ghost" type="button" onclick="stopAllProfiles()">全部停止</button>
+      </div>
       <div id="profile-list"></div>
-      <div class="sched-tip" style="padding-top:8px;">切换档案时如果浏览器正在运行会先关闭当前浏览器；定时任务运行中请先暂停定时托管。</div>
+      <div class="sched-tip" style="padding-top:8px;">多个档案可以同时启动并各自运行浏览器，互不关闭；顶部下拉框只是切换当前查看的档案。停止某个档案只会停止它自己的浏览器。</div>
     </div>
   </div>
 </div>
@@ -3442,7 +3446,7 @@ function profileListFingerprint(profiles) {
   return JSON.stringify({
     activeId: profiles && profiles.active_id,
     items: items.map(p => [p.id, p.name, p.login_account || '', !!p.auto_login,
-                           !!p.has_password, p.last_nickname || '', !!p.is_active]),
+                           !!p.has_password, p.last_nickname || '', !!p.is_active, !!p.running]),
     als: (profiles && profiles.auto_login_status) || {},
     running: !!(latestState && latestState.status && latestState.status.browser_running),
   });
@@ -3452,11 +3456,11 @@ function renderProfileState(profiles) {
   if (!sel) return;
   const items = (profiles && profiles.items) || [];
   const activeId = profiles && profiles.active_id;
-  const fp = JSON.stringify({id: activeId, items: items.map(p => [p.id, p.name, p.last_nickname || ''])});
+  const fp = JSON.stringify({id: activeId, items: items.map(p => [p.id, p.name, p.last_nickname || '', !!p.running])});
   if (sel.dataset.fp !== fp) {
     sel.dataset.fp = fp;
     sel.innerHTML = items.map(p =>
-      `<option value="${escHtml(p.id)}"${p.id === activeId ? ' selected' : ''}>${escHtml(p.name)}${p.last_nickname ? ' · ' + escHtml(p.last_nickname) : ''}</option>`
+      `<option value="${escHtml(p.id)}"${p.id === activeId ? ' selected' : ''}>${p.running ? '● ' : '○ '}${escHtml(p.name)}${p.last_nickname ? ' · ' + escHtml(p.last_nickname) : ''}</option>`
     ).join('');
   }
   const active = items.find(p => p.id === activeId);
@@ -3479,16 +3483,8 @@ async function onProfileSelectChange(sel) {
   if (!target || target === current) return;
   const item = profileItems().find(p => p.id === target);
   const label = item ? item.name : target;
-  const running = !!(latestState && latestState.status && latestState.status.browser_running);
-  const payload = {id: target, force: false};
-  if (running) {
-    if (!confirm(`切换到「${label}」会关闭当前雀魂浏览器（对局中会中断），继续吗？`)) {
-      sel.value = current;
-      return;
-    }
-    payload.force = true;
-  }
-  const res = await sendAction('profile_select', payload);
+  // 切换仅改变当前查看的档案；其他档案的浏览器继续在后台运行。
+  const res = await sendAction('profile_select', {id: target});
   if (res && res.ok) {
     showToast(`已切换到「${label}」`);
   } else {
@@ -3518,13 +3514,18 @@ function renderProfileList() {
     const active = p.id === activeId;
     const bits = [];
     if (active) bits.push('<span class="pill mono ok">当前使用</span>');
+    bits.push(p.running ? '<span class="pill mono ok">运行中</span>' : '<span class="pill mono">未启动</span>');
+    if (p.in_game) bits.push('对局中');
     bits.push(p.last_nickname ? `游戏昵称：${escHtml(p.last_nickname)}` : '游戏昵称：登录后自动读取');
     if (active && st.browser_running && loginStatus.message) bits.push(escHtml(loginStatus.message));
     const passwordPlaceholder = p.has_password ? '已保存密码，留空保持不变' : '输入登录密码（可选）';
     return `<div class="profile-row" data-profile-id="${escHtml(p.id)}">
       <input type="text" class="profile-name" maxlength="24" value="${escHtml(p.name)}" data-role="name" aria-label="档案名称">
       <button type="button" class="btn btn-ghost" style="padding:4px 8px;font-size:11px;" onclick="renameProfile(this)">保存名称</button>
-      ${active ? '' : '<button type="button" class="btn btn-ghost" style="padding:4px 8px;font-size:11px;" onclick="selectProfileFromModal(this)">使用</button>'}
+      ${active ? '' : '<button type="button" class="btn btn-ghost" style="padding:4px 8px;font-size:11px;" onclick="selectProfileFromModal(this)">查看</button>'}
+      ${p.running
+        ? '<button type="button" class="btn btn-ghost" style="padding:4px 8px;font-size:11px;color:var(--danger);" onclick="stopProfile(this)">停止</button>'
+        : '<button type="button" class="btn btn-primary" style="padding:4px 8px;font-size:11px;" onclick="startProfile(this)">启动</button>'}
       ${p.id === 'default' ? '' : '<button type="button" class="btn btn-ghost" style="padding:4px 8px;font-size:11px;color:var(--danger);" onclick="deleteProfile(this)">删除</button>'}
       <div class="profile-meta">${bits.join(' · ')}</div>
       <input type="text" class="profile-account" maxlength="128" value="${escHtml(p.login_account || '')}" data-role="account" placeholder="雀魂登录账号（手机/邮箱）" autocomplete="off">
@@ -3569,6 +3570,30 @@ async function selectProfileFromModal(btn) {
   sel.value = id;
   await onProfileSelectChange(sel);
   renderProfileList();
+}
+async function startProfile(btn) {
+  const {id, item} = profileRowContext(btn);
+  if (!id || !item) return;
+  const res = await sendAction('profile_start', {id});
+  if (res && res.ok) showToast(`正在启动「${item.name}」的浏览器`);
+  else showToast((res && res.error) || '启动档案失败', true);
+}
+async function stopProfile(btn) {
+  const {id, item} = profileRowContext(btn);
+  if (!id || !item) return;
+  const res = await sendAction('profile_stop', {id});
+  if (res && res.ok) showToast(`已停止「${item.name}」的浏览器`);
+  else showToast((res && res.error) || '停止档案失败', true);
+}
+async function startAllProfiles() {
+  const res = await sendAction('profiles_start_all', {});
+  if (res && res.ok) showToast('已请求启动全部账号档案');
+  else showToast((res && res.error) || '全部启动失败', true);
+}
+async function stopAllProfiles() {
+  const res = await sendAction('profiles_stop_all', {});
+  if (res && res.ok) showToast('已停止全部账号档案');
+  else showToast((res && res.error) || '全部停止失败', true);
 }
 async function deleteProfile(btn) {
   const {id, item} = profileRowContext(btn);

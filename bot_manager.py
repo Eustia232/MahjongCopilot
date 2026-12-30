@@ -38,11 +38,14 @@ METHODS_TO_IGNORE = [
 
 class BotManager:
     """ Bot logic manager"""
-    def __init__(self, setting:Settings) -> None:
+    def __init__(self, setting:Settings, profile_store=None, profile_id:str=None,
+                 enable_scheduler:bool=True, mitm_port_override:int=None) -> None:
         self.st = setting
         self.game_state:GameState = None
-        self.profile_store = BrowserProfileStore()
-        self._browser_profile_id: str | None = None
+        self.profile_store = profile_store or BrowserProfileStore()
+        self._browser_profile_id: str | None = profile_id or self.profile_store.active_id()
+        self._enable_scheduler = bool(enable_scheduler)
+        self._mitm_port_override = mitm_port_override
 
         self.liqi_parser = liqi.LiqiProto()
         self.mitm_server:mitm.MitmController = mitm.MitmController()      # no domain restrictions for now
@@ -76,7 +79,7 @@ class BotManager:
         self._thread:threading.Thread = None
         self._stop_event = threading.Event()
         self.maka_rating_worker = MakaRatingWorker(
-            profile_dir=self.profile_store.active_dir(),
+            profile_dir=self.profile_store.profile_dir(self._browser_profile_id),
             output_dir=utils.sub_file(utils.Folder.LOG, "maka_rating"),
             browser_running=lambda: self.browser.is_running(),
             stop_event=self._stop_event,
@@ -176,6 +179,7 @@ class BotManager:
 
     def start(self):
         """ Start bot manager thread"""
+        self._stop_event.clear()
         if not self.maka_rating_worker.is_alive():
             self.maka_rating_worker.start()
         self._thread = threading.Thread(
@@ -184,7 +188,8 @@ class BotManager:
             daemon=True
         )
         self._thread.start()
-        self.scheduler.start()
+        if getattr(self, "_enable_scheduler", True):
+            self.scheduler.start()
         
     
     def stop(self, join_thread:bool):
@@ -270,17 +275,19 @@ class BotManager:
         direct_ws = self._direct_ws_capture_enabled()
         proxy = None if direct_ws else self.mitm_server.proxy_str
         store = getattr(self, "profile_store", None)
-        profile = store.active_profile() if store is not None else None
-        profile_dir = store.active_dir(create=True) if store is not None else None
-        credentials = store.get_credentials(profile["id"]) if profile is not None else {}
+        profile_id = getattr(self, "_browser_profile_id", None) or (
+            store.active_id() if store is not None else None)
+        profile = store.get(profile_id) if (store is not None and profile_id) else None
+        profile_dir = store.profile_dir(profile_id) if (store is not None and profile_id) else None
+        if profile_dir is not None:
+            profile_dir.mkdir(parents=True, exist_ok=True)
+        credentials = store.get_credentials(profile_id) if (store is not None and profile_id) else {}
         auto_login = None
         if credentials.get("auto_login") and credentials.get("account") and credentials.get("password"):
             auto_login = {
                 "account": credentials["account"],
                 "password": credentials["password"],
             }
-        if profile is not None:
-            self._browser_profile_id = profile["id"]
         worker = getattr(self, "maka_rating_worker", None)
         if worker is not None and profile_dir is not None:
             worker.profile_dir = str(profile_dir)
@@ -759,13 +766,14 @@ class BotManager:
         else:
             mode = mitm.HTTP
 
-        self.mitm_server.start(self.st.mitm_port, mode, self.st.upstream_proxy)
+        mitm_port = getattr(self, "_mitm_port_override", None) or self.st.mitm_port
+        self.mitm_server.start(mitm_port, mode, self.st.upstream_proxy)
         res = self.mitm_server.install_mitm_cert()
         if not res:
             self.main_thread_exception = utils.MitmCertNotInstalled(self.mitm_server.cert_file)
         
-        if self.st.enable_proxinject:
-            self.proxy_injector.start(self.st.inject_process_name, "127.0.0.1", self.st.mitm_port)
+        if self.st.enable_proxinject and getattr(self, "_mitm_port_override", None) is None:
+            self.proxy_injector.start(self.st.inject_process_name, "127.0.0.1", mitm_port)
         
 
     def _run(self):

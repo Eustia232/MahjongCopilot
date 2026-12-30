@@ -33,13 +33,13 @@ def main():
     from common import utils
     from common.log_helper import LogHelper
     from common.settings import Settings
-    from bot_manager import BotManager
+    from common.session_manager import MultiSessionManager
 
     LogHelper.config_logging()
     setting = Settings()
     # utils.set_dpi_awareness()
     utils.prevent_sleep()
-    bot_manager = BotManager(setting)
+    bot_manager = MultiSessionManager(setting)
     if "--legacy-tk" in sys.argv:
         from gui.main_gui import MainGUI
         gui = MainGUI(setting, bot_manager)

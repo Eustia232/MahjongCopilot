@@ -1190,6 +1190,8 @@ class ModernWebGUI:
                             "stop_browser", "select_model", "toggle_lan_companion", "watch_fullscreen",
                             "profile_create", "profile_rename", "profile_delete",
                             "profile_select", "profile_set_credentials",
+                            "profile_start", "profile_stop",
+                            "profiles_start_all", "profiles_stop_all",
                         ):
                             self._send_json({"ok": False, "error": "local action required"}, HTTPStatus.FORBIDDEN)
                             return
@@ -1270,6 +1272,20 @@ class ModernWebGUI:
                             if not isinstance(profile_id, str) or not profile_id:
                                 raise ProfileError("账号档案不存在")
                             bm.select_profile(profile_id, force=bool(req.get("force", False)))
+                        elif action == "profile_start":
+                            profile_id = req.get("id")
+                            if not isinstance(profile_id, str) or not profile_id:
+                                raise ProfileError("账号档案不存在")
+                            bm.start_profile(profile_id)
+                        elif action == "profile_stop":
+                            profile_id = req.get("id")
+                            if not isinstance(profile_id, str) or not profile_id:
+                                raise ProfileError("账号档案不存在")
+                            bm.stop_profile(profile_id)
+                        elif action == "profiles_start_all":
+                            bm.start_all_profiles()
+                        elif action == "profiles_stop_all":
+                            bm.stop_all_profiles()
                         elif action == "profile_set_credentials":
                             profile_id = req.get("id")
                             if not isinstance(profile_id, str) or not profile_id:
@@ -1407,6 +1423,11 @@ class ModernWebGUI:
                         and self.bm.browser.is_running()
                         and getattr(self.st, "watch_embedded", True)
                     )
+                    if getattr(self, "_watch_hub", None) is not None:
+                        try:
+                            self._watch_hub.browser = self.bm.browser
+                        except Exception:  # pylint: disable=broad-except
+                            pass
                     self._watch_hub.set_active(active)
                     want_fullscreen = bool(active and self._watch_fullscreen_wanted)
                     if not active:
