@@ -48,4 +48,6 @@ mobile/ios/Frameworks/
 
 
 .worktrees/
-instances/
+browser_profiles/
+/profiles.json
+/profile_credentials.json

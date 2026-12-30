@@ -7,7 +7,6 @@ from types import SimpleNamespace
 from unittest import mock
 
 from bot_manager import BotManager
-from common import utils
 from common.run_profile import plan_runtime_overrides
 from common.scheduler import (
     PlanValidationError,
@@ -99,14 +98,11 @@ class PlanOverrideNormalizationTests(unittest.TestCase):
 
 class RuntimeOverlayAndBotManagerTests(unittest.TestCase):
     def setUp(self):
-        utils.reset_instance_context()
         self._tmp = tempfile.TemporaryDirectory()
         self.tmp_path = Path(self._tmp.name)
-        utils.configure_instance("profile", instances_dir=self.tmp_path)
-        self.st = Settings()
+        self.st = Settings(str(self.tmp_path / "settings.json"))
 
     def tearDown(self):
-        utils.reset_instance_context()
         self._tmp.cleanup()
 
     def _dummy_manager(self):

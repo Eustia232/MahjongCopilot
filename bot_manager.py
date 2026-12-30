@@ -22,6 +22,7 @@ from common.scheduler import SchedulerService
 from common.game_result import GameResultTracker
 from common.maka_rating import MakaRatingWorker
 from common.run_profile import MODEL_OVERRIDE_KEYS, plan_runtime_overrides
+from common.browser_profiles import BrowserProfileStore, ProfileError
 from common import utils
 from bot import Bot, get_bot
 from bot.local.belief_engine import BeliefNetSidecar
@@ -40,6 +41,8 @@ class BotManager:
     def __init__(self, setting:Settings) -> None:
         self.st = setting
         self.game_state:GameState = None
+        self.profile_store = BrowserProfileStore()
+        self._browser_profile_id: str | None = None
 
         self.liqi_parser = liqi.LiqiProto()
         self.mitm_server:mitm.MitmController = mitm.MitmController()      # no domain restrictions for now
@@ -73,7 +76,7 @@ class BotManager:
         self._thread:threading.Thread = None
         self._stop_event = threading.Event()
         self.maka_rating_worker = MakaRatingWorker(
-            profile_dir=utils.sub_folder(utils.Folder.BROWSER_DATA),
+            profile_dir=self.profile_store.active_dir(),
             output_dir=utils.sub_file(utils.Folder.LOG, "maka_rating"),
             browser_running=lambda: self.browser.is_running(),
             stop_event=self._stop_event,
@@ -266,16 +269,34 @@ class BotManager:
         ms_url = self.st.ms_url
         direct_ws = self._direct_ws_capture_enabled()
         proxy = None if direct_ws else self.mitm_server.proxy_str
+        store = getattr(self, "profile_store", None)
+        profile = store.active_profile() if store is not None else None
+        profile_dir = store.active_dir(create=True) if store is not None else None
+        credentials = store.get_credentials(profile["id"]) if profile is not None else {}
+        auto_login = None
+        if credentials.get("auto_login") and credentials.get("account") and credentials.get("password"):
+            auto_login = {
+                "account": credentials["account"],
+                "password": credentials["password"],
+            }
+        if profile is not None:
+            self._browser_profile_id = profile["id"]
+        worker = getattr(self, "maka_rating_worker", None)
+        if worker is not None and profile_dir is not None:
+            worker.profile_dir = str(profile_dir)
         LOGGER.info(
-            "Starting browser transport: ws_capture=%s proxy=%s",
+            "Starting browser transport: ws_capture=%s proxy=%s profile=%s(%s) auto_login=%s",
             "playwright-direct" if direct_ws else "mitm-proxy",
             "none" if direct_ws else proxy,
+            (profile or {}).get("name", "-"), (profile or {}).get("id", "-"), bool(auto_login),
         )
         self.browser.start(
             ms_url, proxy, self.st.browser_width, self.st.browser_height, self.st.enable_chrome_ext,
             headless=bool(getattr(self.st, "headless_mode", False)),
             capture_ws=direct_ws,
             hardware_headless=bool(getattr(self.st, "hardware_headless", True)),
+            user_data_dir=str(profile_dir) if profile_dir is not None else None,
+            auto_login=auto_login,
         )
         if source == "manual":
             self._arm_quick_stop("browser_start")
@@ -312,6 +333,88 @@ class BotManager:
             self.set_bot_update()
         if old:
             LOGGER.info("Schedule runtime overrides cleared (%s): %s", reason or "session_end", old)
+
+    # ------------------------------------------------------- browser account profiles
+    def get_profile_state(self) -> dict:
+        state = self.profile_store.state()
+        try:
+            state["auto_login_status"] = (
+                self.browser.get_auto_login_status()
+                if hasattr(self.browser, "get_auto_login_status") else {}
+            )
+        except Exception:  # pylint: disable=broad-except
+            state["auto_login_status"] = {}
+        state["browser_profile_id"] = self._browser_profile_id
+        return state
+
+    def _scheduler_session_busy(self) -> bool:
+        try:
+            return bool(self.scheduler.get_status().get("session_active"))
+        except Exception:  # pylint: disable=broad-except
+            return False
+
+    def _sync_active_profile_runtime(self) -> None:
+        self._browser_profile_id = None
+        try:
+            self.maka_rating_worker.profile_dir = str(self.profile_store.active_dir())
+        except Exception:  # pylint: disable=broad-except
+            pass
+
+    def select_profile(self, profile_id: str, force: bool = False) -> dict:
+        """Switch active browser-account profile (closes browser if forced)."""
+        if self._scheduler_session_busy():
+            raise ProfileError("定时任务运行中，请先暂停定时托管再切换账号")
+        if self.browser.is_running():
+            if not force:
+                raise ProfileError("浏览器正在运行，请先关闭当前浏览器，或确认强制切换账号")
+            self.force_shutdown_browser()
+        profile = self.profile_store.select(profile_id)
+        self._sync_active_profile_runtime()
+        LOGGER.info("Active browser profile switched: %s (%s)", profile["name"], profile["id"])
+        return profile
+
+    def create_profile(self, name: str) -> dict:
+        profile = self.profile_store.create(name)
+        if not self.browser.is_running() and not self._scheduler_session_busy():
+            self.profile_store.select(profile["id"])
+            self._sync_active_profile_runtime()
+        return profile
+
+    def rename_profile(self, profile_id: str, name: str) -> dict:
+        return self.profile_store.rename(profile_id, name)
+
+    def delete_profile(self, profile_id: str) -> None:
+        if self.browser.is_running() and self.profile_store.active_id() == profile_id:
+            raise ProfileError("当前账号的浏览器正在运行，请先关闭浏览器")
+        if self._scheduler_session_busy() and self.profile_store.active_id() == profile_id:
+            raise ProfileError("定时任务运行中，请先暂停定时托管再删除当前账号档案")
+        self.profile_store.delete(profile_id)
+        self._sync_active_profile_runtime()
+
+    def set_profile_credentials(self, profile_id: str, account, password=None,
+                                auto_login: bool = True, clear_password: bool = False) -> dict:
+        return self.profile_store.set_credentials(
+            profile_id, account, password=password, auto_login=auto_login,
+            clear_password=clear_password,
+        )
+
+    def _record_lobby_login_profile(self, liqimsg: dict) -> None:
+        """Save nickname/account id of the logged-in browser profile (display only)."""
+        try:
+            data = liqimsg.get("data") if isinstance(liqimsg, dict) else {}
+            data = data if isinstance(data, dict) else {}
+            account = data.get("account") if isinstance(data.get("account"), dict) else {}
+            nickname = account.get("nickname") or data.get("nickname") or ""
+            account_id = data.get("account_id", account.get("account_id"))
+            profile_id = self._browser_profile_id or self.profile_store.active_id()
+            if profile_id and (nickname or account_id is not None):
+                self.profile_store.set_account_info(profile_id, str(nickname or ""), account_id)
+                if nickname:
+                    LOGGER.info("Browser profile %s logged in as nickname=%s", profile_id, nickname)
+                if self.browser.is_running():
+                    self.browser._auto_login_status = {"state": "success", "message": "已登录"}
+        except Exception as exc:  # pylint: disable=broad-except
+            LOGGER.debug("Record lobby login profile failed: %s", exc)
 
     def _direct_ws_capture_enabled(self) -> bool:
         """Use Playwright's own WebSocket events when browser traffic can go direct.
@@ -797,6 +900,7 @@ class BotManager:
                     LOGGER.info("Liqi method=%s type=%s bytes=%d", liqi_method, liqi_type, len(msg.content))
                     self.lobby_flow_id = msg.flow_id
                     self.automation.on_lobby_login(liqimsg)                    
+                    self._record_lobby_login_profile(liqimsg)
                 else:
                     LOGGER.warning("Ignoring duplicate lobby login")
             

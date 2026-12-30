@@ -80,7 +80,7 @@ class _ManualSettingsView:
 class Settings:
     """ Settings class to load and save settings to json file"""
     def __init__(self, json_file:str=DEFAULT_SETTING_FILE) -> None:
-        self._json_file = utils.instance_file(json_file)
+        self._json_file = Path(utils.sub_file(".", json_file))
         self._state_lock = threading.RLock()
         # Runtime-only overlay for scheduled sessions.  Saved settings and UI
         # forms always use the base values in __dict__; reads via attributes
@@ -116,16 +116,7 @@ class Settings:
         self.auto_maka_rating:bool = self._get_value("auto_maka_rating", False, self.valid_bool)
         self.ms_url:str = self._get_value("ms_url", "https://game.maj-soul.com/1/",self.valid_url)
         self.enable_chrome_ext:bool = self._get_value("enable_chrome_ext", False, self.valid_bool)
-        if utils.is_instance_mode():
-            # Each profile gets a persistent, non-conflicting local proxy port.
-            saved_port = self._settings_dict.get("mitm_port")
-            if (isinstance(saved_port, int) and not isinstance(saved_port, bool)
-                    and self.valid_mitm_port(saved_port) and utils.is_port_free(saved_port)):
-                self.mitm_port = saved_port
-            else:
-                self.mitm_port = utils.find_free_port(10999)
-        else:
-            self.mitm_port:int = self._get_value("mitm_port", 10999, self.valid_mitm_port)
+        self.mitm_port:int = self._get_value("mitm_port", 10999, self.valid_mitm_port)
         self.upstream_proxy:str = self._get_value("upstream_proxy","")  # mitm upstream proxy server e.g. http://ip:port
         self.enable_proxinject:bool = self._get_value("enable_proxinject", False, self.valid_bool)
         self.inject_process_name:str = self._get_value("inject_process_name", "jantama_mahjongsoul")

@@ -347,6 +347,22 @@
     border: 1px solid var(--border);
     border-radius: var(--radius);
   }
+  .profile-select {
+    height: 26px; max-width: 190px; padding: 0 8px; border-radius: 999px;
+    border: 1px solid var(--border); background: var(--input-bg, var(--surface-2));
+    color: var(--text); font-size: 11px; font-weight: 700; cursor: pointer;
+  }
+  .profile-row {
+    display: flex; align-items: center; gap: 6px; flex-wrap: wrap;
+    padding: 10px 0; border-bottom: 1px solid var(--border);
+  }
+  .profile-row input[type="text"], .profile-row input[type="password"] {
+    padding: 5px 7px; font-size: 11px; border-radius: 7px; width: auto; min-width: 0;
+  }
+  .profile-row .profile-name { width: 130px; }
+  .profile-row .profile-account { width: 160px; }
+  .profile-row .profile-pass { width: 140px; }
+  .profile-row .profile-meta { flex: 1 1 100%; font-size: 10px; color: var(--muted); line-height: 1.6; }
   .top-left, .top-right {
     display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
   }
@@ -1102,7 +1118,8 @@
     <header class="topbar">
       <div class="top-left">
         <span class="brand-title">MahjongCopilot</span>
-        <span id="pill-instance" class="pill mono" style="display:none;"></span>
+        <select id="profile-select" class="profile-select" onchange="onProfileSelectChange(this)" title="切换浏览器账号档案" aria-label="当前账号档案"></select>
+        <button class="btn-icon" onclick="openProfileModal()" title="管理账号档案" aria-label="管理账号档案">👤</button>
         <span id="pill-mitm" class="pill mono"><span class="dot"></span>MITM</span>
         <span id="pill-bot" class="pill mono"><span class="dot"></span>AI</span>
         <span id="pill-dev" class="pill mono" style="display:none;"></span>
@@ -1573,6 +1590,27 @@
           到点时若还在对局，可自选「打完本局再停」或「立即停止」；若下一场先到点，新计划会直接接管。定时运行期间不套用手动「自动停止」限制。
         </div>
       </div>
+    </div>
+  </div>
+</div>
+
+<!-- 浏览器账号档案管理：自定义名称 + 独立浏览器缓存；不绑定游戏账号 -->
+<div id="profile-modal" class="modal-backdrop" onclick="if(event.target===this) closeProfileModal()">
+  <div class="modal" style="max-width:620px;">
+    <div class="modal-head">
+      <div class="modal-title">浏览器账号档案</div>
+      <button class="btn btn-ghost" style="padding:4px 9px;" onclick="closeProfileModal()">✕</button>
+    </div>
+    <div class="modal-body">
+      <div class="sched-tip" style="padding-bottom:10px;">
+        每个档案使用独立的雀魂浏览器缓存（Cookie/登录态），顶部下拉框可随时切换当前档案。名称由你自定义；程序不绑定游戏账号，游戏昵称在登录后自动读取并显示。<b>账号密码登录为可选的尝试性自动登录</b>，失败或需要验证码时请在浏览器窗口内手动登录，缓存会保留。
+      </div>
+      <div class="form-grid" style="grid-template-columns:minmax(0,1fr) auto;align-items:end;margin-bottom:10px;">
+        <div class="field" style="margin:0;"><label>新档案名称（如：主号、小号）</label><input id="profile-new-name" type="text" maxlength="24" placeholder="输入自定义名称" autocomplete="off"></div>
+        <button class="btn btn-primary" type="button" onclick="createProfile()">新建档案</button>
+      </div>
+      <div id="profile-list"></div>
+      <div class="sched-tip" style="padding-top:8px;">切换档案时如果浏览器正在运行会先关闭当前浏览器；定时任务运行中请先暂停定时托管。</div>
     </div>
   </div>
 </div>
@@ -3391,18 +3429,168 @@ if (historySearchInput) {
   if (el) el.addEventListener('change', () => { if (historyUi.open) loadGameHistory(1); });
 });
 
+// ── 浏览器账号档案（自定义显示名 + 独立浏览器缓存） ──────────────────────
+function profileItems() {
+  return ((latestState && latestState.profiles && latestState.profiles.items) || []);
+}
+function profileModalOpen() {
+  const node = document.getElementById('profile-modal');
+  return !!(node && node.classList.contains('open'));
+}
+function renderProfileState(profiles) {
+  const sel = document.getElementById('profile-select');
+  if (!sel) return;
+  const items = (profiles && profiles.items) || [];
+  const activeId = profiles && profiles.active_id;
+  const fp = JSON.stringify({id: activeId, items: items.map(p => [p.id, p.name, p.last_nickname || ''])});
+  if (sel.dataset.fp !== fp) {
+    sel.dataset.fp = fp;
+    sel.innerHTML = items.map(p =>
+      `<option value="${escHtml(p.id)}"${p.id === activeId ? ' selected' : ''}>${escHtml(p.name)}${p.last_nickname ? ' · ' + escHtml(p.last_nickname) : ''}</option>`
+    ).join('');
+  }
+  const active = items.find(p => p.id === activeId);
+  if (active) document.title = `MahjongCopilot · ${active.name}`;
+  if (profileModalOpen()) renderProfileList();
+}
+async function onProfileSelectChange(sel) {
+  const current = (latestState && latestState.profiles && latestState.profiles.active_id) || '';
+  const target = sel.value;
+  if (!target || target === current) return;
+  const item = profileItems().find(p => p.id === target);
+  const label = item ? item.name : target;
+  const running = !!(latestState && latestState.status && latestState.status.browser_running);
+  const payload = {id: target, force: false};
+  if (running) {
+    if (!confirm(`切换到「${label}」会关闭当前雀魂浏览器（对局中会中断），继续吗？`)) {
+      sel.value = current;
+      return;
+    }
+    payload.force = true;
+  }
+  const res = await sendAction('profile_select', payload);
+  if (res && res.ok) {
+    showToast(`已切换到「${label}」`);
+  } else {
+    sel.value = current;
+    showToast((res && res.error) || '切换账号档案失败', true);
+  }
+}
+function openProfileModal() {
+  if (!latestState) return;
+  renderProfileList();
+  document.getElementById('profile-modal').classList.add('open');
+}
+function closeProfileModal() {
+  const node = document.getElementById('profile-modal');
+  if (node) node.classList.remove('open');
+}
+function renderProfileList() {
+  const wrap = document.getElementById('profile-list');
+  if (!wrap || !latestState) return;
+  const profiles = latestState.profiles || {};
+  const items = profiles.items || [];
+  const activeId = profiles.active_id;
+  const loginStatus = profiles.auto_login_status || {};
+  const st = latestState.status || {};
+  wrap.innerHTML = items.map(p => {
+    const active = p.id === activeId;
+    const bits = [];
+    if (active) bits.push('<span class="pill mono ok">当前使用</span>');
+    bits.push(p.last_nickname ? `游戏昵称：${escHtml(p.last_nickname)}` : '游戏昵称：登录后自动读取');
+    if (active && st.browser_running && loginStatus.message) bits.push(escHtml(loginStatus.message));
+    const passwordPlaceholder = p.has_password ? '已保存密码，留空保持不变' : '输入登录密码（可选）';
+    return `<div class="profile-row" data-profile-id="${escHtml(p.id)}">
+      <input type="text" class="profile-name" maxlength="24" value="${escHtml(p.name)}" data-role="name" aria-label="档案名称">
+      <button type="button" class="btn btn-ghost" style="padding:4px 8px;font-size:11px;" onclick="renameProfile(this)">保存名称</button>
+      ${active ? '' : '<button type="button" class="btn btn-ghost" style="padding:4px 8px;font-size:11px;" onclick="selectProfileFromModal(this)">使用</button>'}
+      ${p.id === 'default' ? '' : '<button type="button" class="btn btn-ghost" style="padding:4px 8px;font-size:11px;color:var(--danger);" onclick="deleteProfile(this)">删除</button>'}
+      <div class="profile-meta">${bits.join(' · ')}</div>
+      <input type="text" class="profile-account" maxlength="128" value="${escHtml(p.login_account || '')}" data-role="account" placeholder="雀魂登录账号（手机/邮箱）" autocomplete="off">
+      <input type="password" class="profile-pass" maxlength="128" value="" data-role="password" placeholder="${passwordPlaceholder}" autocomplete="new-password">
+      <label style="display:inline-flex;align-items:center;gap:4px;font-size:11px;color:var(--muted);"><input type="checkbox" data-role="auto"${p.auto_login ? ' checked' : ''}>自动登录</label>
+      <button type="button" class="btn btn-primary" style="padding:5px 9px;font-size:11px;" onclick="saveProfileCredentials(this)">保存登录信息</button>
+      ${p.has_password ? '<button type="button" class="btn btn-ghost" style="padding:5px 8px;font-size:11px;" onclick="clearProfilePassword(this)">清除密码</button>' : ''}
+    </div>`;
+  }).join('');
+}
+function profileRowContext(btn) {
+  const row = btn.closest('.profile-row');
+  const id = row && row.dataset.profileId;
+  const item = profileItems().find(p => p.id === id);
+  return {row, id, item};
+}
+async function createProfile() {
+  const input = document.getElementById('profile-new-name');
+  const name = (input && input.value || '').trim();
+  if (!name) { showToast('请输入档案名称', true); return; }
+  const res = await sendAction('profile_create', {name});
+  if (res && res.ok) {
+    input.value = '';
+    renderProfileList();
+    showToast(`已创建「${name}」`);
+  } else {
+    showToast((res && res.error) || '新建档案失败', true);
+  }
+}
+async function renameProfile(btn) {
+  const {row, id, item} = profileRowContext(btn);
+  if (!row || !item) return;
+  const name = row.querySelector('[data-role="name"]').value.trim();
+  const res = await sendAction('profile_rename', {id, name});
+  if (res && res.ok) { renderProfileList(); showToast('名称已保存'); }
+  else showToast((res && res.error) || '重命名失败', true);
+}
+async function selectProfileFromModal(btn) {
+  const {id} = profileRowContext(btn);
+  const sel = document.getElementById('profile-select');
+  if (!id || !sel) return;
+  sel.value = id;
+  await onProfileSelectChange(sel);
+  renderProfileList();
+}
+async function deleteProfile(btn) {
+  const {id, item} = profileRowContext(btn);
+  if (!id || !item) return;
+  if (!confirm(`删除档案「${item.name}」？该档案的浏览器登录缓存也会被清除。`)) return;
+  const res = await sendAction('profile_delete', {id});
+  if (res && res.ok) { renderProfileList(); showToast(`已删除「${item.name}」`); }
+  else showToast((res && res.error) || '删除失败', true);
+}
+async function saveProfileCredentials(btn) {
+  const {row, id, item} = profileRowContext(btn);
+  if (!row || !item) return;
+  const account = row.querySelector('[data-role="account"]').value.trim();
+  const password = row.querySelector('[data-role="password"]').value;
+  const autoLogin = row.querySelector('[data-role="auto"]').checked;
+  const res = await sendAction('profile_set_credentials', {
+    id, account, password: password || null, auto_login: autoLogin,
+  });
+  if (res && res.ok) {
+    row.querySelector('[data-role="password"]').value = '';
+    renderProfileList();
+    showToast(autoLogin ? '登录信息已保存，下次启动将尝试自动登录' : '账号信息已保存（手动登录）');
+  } else {
+    showToast((res && res.error) || '保存登录信息失败', true);
+  }
+}
+async function clearProfilePassword(btn) {
+  const {row, id, item} = profileRowContext(btn);
+  if (!row || !item) return;
+  const account = row.querySelector('[data-role="account"]').value.trim();
+  const res = await sendAction('profile_set_credentials', {
+    id, account, password: null, auto_login: false, clear_password: true,
+  });
+  if (res && res.ok) { renderProfileList(); showToast('已清除保存的密码'); }
+  else showToast((res && res.error) || '清除密码失败', true);
+}
+
 function renderState(data) {
   latestState = data;
   const st = data.status || {};
   const cfg = data.settings || {};
   const plat = (data.meta && data.meta.platform) || {};
-  const inst = (data.meta && data.meta.instance) || {};
-  const instPill = document.getElementById('pill-instance');
-  if (instPill) {
-    instPill.style.display = inst.name ? 'inline-flex' : 'none';
-    instPill.textContent = inst.name ? `实例 ${inst.name}` : '';
-  }
-  document.title = inst.name ? `MahjongCopilot [${inst.name}]` : 'MahjongCopilot';
+  renderProfileState(data.profiles || {});
 
   const gr = data.last_game_result;
   if (gr && gr.result_id) {

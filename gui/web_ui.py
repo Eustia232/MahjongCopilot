@@ -31,6 +31,7 @@ from common.game_history import get_history_image_path, query_game_history
 from common.mj_helper import GameInfo, MJAI_AKA_DORAS, MJAI_TILES_34, MjaiType
 from common.scheduler import PlanValidationError as _SchedulePlanError
 from common.scheduler import normalize_plans as _normalize_schedule_plans
+from common.browser_profiles import ProfileError
 from common.settings import (
     BROWSER_WS_CAPTURE_MODES,
     DEFAULT_UI_COLOR_MODE,
@@ -351,6 +352,17 @@ def _build_schedule_snapshot(bm) -> dict:
     return {"enabled": False, "phase": "off", "summary": "定时：未启用", "next_text": ""}
 
 
+def _build_profile_snapshot(bm) -> dict:
+    """Return browser-account profile list/status; never expose passwords."""
+    try:
+        getter = getattr(bm, "get_profile_state", None)
+        if callable(getter):
+            return getter()
+    except Exception as exc:  # pylint: disable=broad-except
+        LOGGER.warning("build profile snapshot failed: %s", exc)
+    return {"active_id": None, "items": []}
+
+
 def _active_log_path() -> Optional[Path]:
     """Return the current process log file, falling back to newest matching log."""
     name = getattr(LogHelper, "log_file_name", None)
@@ -636,17 +648,13 @@ def _snapshot(
                     "belief_radar": _has_belief_radar_capability(bm),
                 },
             },
-            "instance": {
-                "name": utils.instance_name(),
-                "root": str(utils.instance_root()) if utils.is_instance_mode() else "",
-                "is_instance": utils.is_instance_mode(),
-            },
         },
         "models": _list_local_models(),
         "game": game_payload,
         "reaction": reaction_payload,
         "belief": belief_payload,
         "schedule": _build_schedule_snapshot(bm),
+        "profiles": _build_profile_snapshot(bm),
         "last_game_result": (
             bm.get_latest_game_result_summary()
             if is_local_request and hasattr(bm, "get_latest_game_result_summary")
@@ -1180,6 +1188,8 @@ class ModernWebGUI:
                         if not self._is_local_client() and action in (
                             "shutdown", "open_log_folder", "save_settings", "start_browser",
                             "stop_browser", "select_model", "toggle_lan_companion", "watch_fullscreen",
+                            "profile_create", "profile_rename", "profile_delete",
+                            "profile_select", "profile_set_credentials",
                         ):
                             self._send_json({"ok": False, "error": "local action required"}, HTTPStatus.FORBIDDEN)
                             return
@@ -1243,6 +1253,37 @@ class ModernWebGUI:
                             validate_model(model_file, "4p")
                             gui._commit_settings({"model_type": "Local", "model_file": model_file})
                             bm.set_bot_update()
+                        elif action == "profile_create":
+                            bm.create_profile(req.get("name") if isinstance(req.get("name"), str) else "")
+                        elif action == "profile_rename":
+                            profile_id = req.get("id")
+                            if not isinstance(profile_id, str) or not profile_id:
+                                raise ProfileError("账号档案不存在")
+                            bm.rename_profile(profile_id, req.get("name") if isinstance(req.get("name"), str) else "")
+                        elif action == "profile_delete":
+                            profile_id = req.get("id")
+                            if not isinstance(profile_id, str) or not profile_id:
+                                raise ProfileError("账号档案不存在")
+                            bm.delete_profile(profile_id)
+                        elif action == "profile_select":
+                            profile_id = req.get("id")
+                            if not isinstance(profile_id, str) or not profile_id:
+                                raise ProfileError("账号档案不存在")
+                            bm.select_profile(profile_id, force=bool(req.get("force", False)))
+                        elif action == "profile_set_credentials":
+                            profile_id = req.get("id")
+                            if not isinstance(profile_id, str) or not profile_id:
+                                raise ProfileError("账号档案不存在")
+                            password = req.get("password")
+                            if password is not None and not isinstance(password, str):
+                                raise ProfileError("密码格式无效")
+                            bm.set_profile_credentials(
+                                profile_id,
+                                req.get("account") if isinstance(req.get("account"), str) else "",
+                                password=password if isinstance(password, str) and password else None,
+                                auto_login=bool(req.get("auto_login", False)),
+                                clear_password=bool(req.get("clear_password", False)),
+                            )
                         elif action == "save_settings":
                             pending = pending_settings(st, req)
                             gui._commit_settings(pending)
@@ -1274,7 +1315,7 @@ class ModernWebGUI:
 
                         snapshot = gui._snapshot(self._is_local_client())
                     self._send_json({"ok": True, "state": snapshot})
-                except InvalidSetting as e:
+                except (InvalidSetting, ProfileError) as e:
                     self._send_json({"ok": False, "error": str(e)}, HTTPStatus.BAD_REQUEST)
                 except Exception as e:
                     LOGGER.error("Web UI action failed: %s", type(e).__name__)

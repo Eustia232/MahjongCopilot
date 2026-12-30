@@ -130,12 +130,14 @@ class GameBrowser:
         self._last_botleft_text = None
         self._last_guide = None
         self._last_guide_clear_height = 0
+        self._auto_login_status = {"state": "idle", "message": ""}
 
     def __del__(self):
         self.stop()
 
     def start(self, url:str, proxy:str=None, width:int=None, height:int=None, enable_chrome_ext:bool=False,
-              headless:bool=False, capture_ws:bool=False, hardware_headless:bool=True):
+              headless:bool=False, capture_ws:bool=False, hardware_headless:bool=True,
+              user_data_dir:str=None, auto_login:dict=None):
         """ Launch the browser in a thread, and start processing action queue
         params:
             url(str): url of the page to open upon browser launch
@@ -147,6 +149,9 @@ class GameBrowser:
                 (intended for direct, proxy-less browser mode)
             hardware_headless: when headless is requested, prefer installed
                 Edge with ``--headless=new`` so WebGL uses the real GPU
+            user_data_dir: isolated Chromium persistent profile directory
+            auto_login: optional {"account","password"} for best-effort
+                Majsoul Unity-canvas auto-login; failures fall back to manual
         """
         # using thread here to avoid playwright sync api not usable in async context (textual) issue
         if self.is_running():
@@ -161,10 +166,21 @@ class GameBrowser:
         self._reset_ws_stats(bool(capture_ws))
         self._stop_event.clear()
         self.headless = bool(headless)
+        clean_auto = None
+        if isinstance(auto_login, dict) and auto_login.get("account") and auto_login.get("password"):
+            clean_auto = {
+                "account": str(auto_login.get("account")),
+                "password": str(auto_login.get("password")),
+            }
+        self._auto_login_status = {
+            "state": "pending" if clean_auto else "manual",
+            "message": "已排队尝试自动登录" if clean_auto else "手动登录（使用浏览器缓存）",
+        }
+        profile_dir = str(user_data_dir) if user_data_dir else str(utils.sub_folder(Folder.BROWSER_DATA))
         self._browser_thread = threading.Thread(
             target=self._run_browser_and_action_queue,
             args=(url, proxy, enable_chrome_ext, self.headless, bool(capture_ws),
-                  bool(hardware_headless)),
+                  bool(hardware_headless), profile_dir, clean_auto),
             name="BrowserThread",
             daemon=True)
         self._browser_thread.start()
@@ -277,7 +293,8 @@ class GameBrowser:
 
     def _run_browser_and_action_queue(self, url:str, proxy:str, enable_chrome_ext:bool=False,
                                        headless:bool=False, capture_ws:bool=False,
-                                       hardware_headless:bool=True):
+                                       hardware_headless:bool=True,
+                                       user_data_dir:str=None, auto_login:dict=None):
         """ run browser and keep processing action queue (blocking)"""
         
         if proxy:
@@ -334,7 +351,7 @@ class GameBrowser:
                     # Initilize browser
                     chromium = playwright.chromium
                     self.context = chromium.launch_persistent_context(
-                        user_data_dir=utils.sub_folder(Folder.BROWSER_DATA),
+                        user_data_dir=user_data_dir or utils.sub_folder(Folder.BROWSER_DATA),
                         headless=effective_headless,
                         viewport={'width': self.width, 'height': self.height},
                         proxy=proxy_object,
@@ -354,7 +371,7 @@ class GameBrowser:
                     # Initilize browser
                     chromium = playwright.chromium
                     self.context = chromium.launch_persistent_context(
-                        user_data_dir=utils.sub_folder(Folder.BROWSER_DATA),
+                        user_data_dir=user_data_dir or utils.sub_folder(Folder.BROWSER_DATA),
                         headless=effective_headless,
                         viewport={'width': self.width, 'height': self.height},
                         proxy=proxy_object,
@@ -394,6 +411,8 @@ class GameBrowser:
             #     self.context.on("page", on_page)
 
             self._clear_action_queue()
+            login_check = {"base_len": None, "attempted": False, "attempt_at": None,
+                           "started_at": time.time()}
             # keep running actions until stop event is set
             while self._stop_event.is_set() is False:
                 try:        # test if page is stil alive
@@ -411,6 +430,8 @@ class GameBrowser:
                     action()
                     # LOGGER.debug("Browser action %s",str(action))
                 except queue.Empty:
+                    if auto_login and not self._stop_event.is_set():
+                        self._auto_login_tick(auto_login, login_check)
                     if capture_ws and self.page is not None:
                         # Sync Playwright callbacks are dispatched while the
                         # API pumps its event loop. wait_for_timeout also keeps
@@ -440,6 +461,95 @@ class GameBrowser:
             with self._ws_stats_lock:
                 self._ws_open_flows.clear()
         return
+
+    # ------------------------------------------------------- best-effort auto login
+    def get_auto_login_status(self) -> dict:
+        """Return the current auto-login state for UI/diagnostics."""
+        status = getattr(self, "_auto_login_status", None)
+        return dict(status) if isinstance(status, dict) else {"state": "idle", "message": ""}
+
+    def _auto_login_tick(self, cfg: dict, check: dict) -> None:
+        """Try Majsoul's Unity-canvas login form once, then wait for result.
+
+        The web client renders its login form inside ``#unity-canvas`` rather
+        than DOM inputs.  This performs a bounded, calibrated click/type pass
+        at the standard 16:9 layout; any captcha, layout change or failure
+        falls back to normal manual login in the visible browser window.
+        """
+        page = self.page
+        if page is None:
+            return
+        now = time.time()
+        try:
+            probe = page.evaluate("""() => ({
+                hasView: (typeof view !== 'undefined') || (typeof window.view !== 'undefined'),
+                len: document.documentElement ? document.documentElement.outerHTML.length : 0
+            })""")
+        except Exception:
+            return
+        has_view = bool(probe.get("hasView"))
+        doc_len = int(probe.get("len") or 0)
+        if check["base_len"] is None:
+            check["base_len"] = doc_len
+        if has_view:
+            if not check["attempted"]:
+                self._auto_login_status = {
+                    "state": "cached", "message": "检测到已登录会话，直接使用浏览器缓存",
+                }
+                check["attempted"] = True
+            elif check["attempt_at"] is not None and now - check["attempt_at"] < 30:
+                self._auto_login_status = {"state": "success", "message": "自动登录成功"}
+            return
+        if not check["attempted"]:
+            # Unity replaces/extends the tiny shell DOM once the login overlay
+            # has loaded (initial page is ~29KB, loaded login shell ~36KB).
+            if doc_len >= check["base_len"] + 1000 and now - check["started_at"] >= 3:
+                check["attempted"] = True
+                check["attempt_at"] = now
+                self._auto_login_status = {
+                    "state": "attempting", "message": "检测到雀魂登录界面，正在尝试自动登录",
+                }
+                self._perform_canvas_login(cfg, page)
+            return
+        attempt_at = check["attempt_at"]
+        if attempt_at is not None and now - attempt_at >= 22:
+            self._auto_login_status = {
+                "state": "fallback_manual",
+                "message": "自动登录未确认成功，请在浏览器窗口内手动登录（会保留缓存）",
+            }
+
+    def _perform_canvas_login(self, cfg: dict, page) -> None:
+        try:
+            box = page.evaluate("""() => {
+                const c = document.querySelector('#unity-canvas');
+                if (!c) return null;
+                const r = c.getBoundingClientRect();
+                return {x: r.x, y: r.y, w: r.width, h: r.height};
+            }""")
+            if not box or box["w"] <= 0 or box["h"] <= 0:
+                raise RuntimeError("canvas not ready")
+            # The Unity WebGL input bridge accepts locator clicks +
+            # keyboard.insert_text reliably (verified on the live login
+            # canvas).  Coordinates are ratios of the canvas box, so they
+            # scale with the configured 16:9 viewport.
+            page.bring_to_front()
+            canvas = page.locator("#unity-canvas")
+            canvas.click(position={"x": box["w"] * 0.742, "y": box["h"] * 0.291})
+            page.wait_for_timeout(500)
+            page.keyboard.insert_text(cfg["account"])
+            page.wait_for_timeout(400)
+            canvas.click(position={"x": box["w"] * 0.742, "y": box["h"] * 0.401})
+            page.wait_for_timeout(400)
+            page.keyboard.insert_text(cfg["password"])
+            page.wait_for_timeout(500)
+            canvas.click(position={"x": box["w"] * 0.742, "y": box["h"] * 0.592})
+            LOGGER.info("Auto-login: submitted login form via canvas click/type")
+        except Exception as exc:  # pylint: disable=broad-except
+            LOGGER.warning("Auto-login attempt failed: %s", exc)
+            self._auto_login_status = {
+                "state": "fallback_manual",
+                "message": "自动登录尝试失败，请在浏览器窗口内手动登录",
+            }
 
     def _clear_action_queue(self):
         """ Clear the action queue"""
