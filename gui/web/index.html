@@ -3437,6 +3437,16 @@ function profileModalOpen() {
   const node = document.getElementById('profile-modal');
   return !!(node && node.classList.contains('open'));
 }
+function profileListFingerprint(profiles) {
+  const items = (profiles && profiles.items) || [];
+  return JSON.stringify({
+    activeId: profiles && profiles.active_id,
+    items: items.map(p => [p.id, p.name, p.login_account || '', !!p.auto_login,
+                           !!p.has_password, p.last_nickname || '', !!p.is_active]),
+    als: (profiles && profiles.auto_login_status) || {},
+    running: !!(latestState && latestState.status && latestState.status.browser_running),
+  });
+}
 function renderProfileState(profiles) {
   const sel = document.getElementById('profile-select');
   if (!sel) return;
@@ -3451,7 +3461,17 @@ function renderProfileState(profiles) {
   }
   const active = items.find(p => p.id === activeId);
   if (active) document.title = `MahjongCopilot · ${active.name}`;
-  if (profileModalOpen()) renderProfileList();
+  if (profileModalOpen()) {
+    const wrap = document.getElementById('profile-list');
+    const listFp = profileListFingerprint(profiles);
+    const activeEl = document.activeElement;
+    const editing = !!(wrap && activeEl && wrap.contains(activeEl)
+      && /^(INPUT|TEXTAREA|SELECT)$/.test(activeEl.tagName || ''));
+    if (wrap && wrap.dataset.fp !== listFp && !editing) {
+      wrap.dataset.fp = listFp;
+      renderProfileList();
+    }
+  }
 }
 async function onProfileSelectChange(sel) {
   const current = (latestState && latestState.profiles && latestState.profiles.active_id) || '';
@@ -3493,6 +3513,7 @@ function renderProfileList() {
   const activeId = profiles.active_id;
   const loginStatus = profiles.auto_login_status || {};
   const st = latestState.status || {};
+  wrap.dataset.fp = profileListFingerprint(profiles);
   wrap.innerHTML = items.map(p => {
     const active = p.id === activeId;
     const bits = [];
