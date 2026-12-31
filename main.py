@@ -40,12 +40,13 @@ def main():
     # utils.set_dpi_awareness()
     utils.prevent_sleep()
     bot_manager = MultiSessionManager(setting)
+    gui_settings = bot_manager.settings_proxy
     if "--legacy-tk" in sys.argv:
         from gui.main_gui import MainGUI
-        gui = MainGUI(setting, bot_manager)
+        gui = MainGUI(gui_settings, bot_manager)
     else:
         from gui.web_ui import ModernWebGUI
-        gui = ModernWebGUI(setting, bot_manager)
+        gui = ModernWebGUI(gui_settings, bot_manager)
     gui.mainloop()
 
 if __name__ == "__main__":

@@ -100,7 +100,7 @@ class MultiSessionManagerTests(unittest.TestCase):
         self.mgr.stop_all_profiles()
         self.assertFalse(any(i["running"] for i in self.mgr.get_profile_state()["items"]))
 
-    def test_worker_ports_unique_and_scheduler_only_on_default(self):
+    def test_worker_ports_unique_and_each_worker_has_own_settings(self):
         p1 = self.store.create("一号")
         p2 = self.store.create("二号")
         self.mgr.start_all_profiles()
@@ -108,12 +108,14 @@ class MultiSessionManagerTests(unittest.TestCase):
         self.assertEqual(by_id[DEFAULT_PROFILE_ID]["index"], 0)
         self.assertIsNone(by_id[DEFAULT_PROFILE_ID]["mitm_port_override"])
         self.assertTrue(by_id[DEFAULT_PROFILE_ID]["enable_scheduler"])
-        self.assertFalse(by_id[p1["id"]]["enable_scheduler"])
-        self.assertFalse(by_id[p2["id"]]["enable_scheduler"])
+        self.assertTrue(by_id[p1["id"]]["enable_scheduler"])
+        self.assertTrue(by_id[p2["id"]]["enable_scheduler"])
         self.assertEqual(len({by_id[DEFAULT_PROFILE_ID]["mitm_port_override"],
                               by_id[p1["id"]]["mitm_port_override"],
                               by_id[p2["id"]]["mitm_port_override"]}), 3)
-        self.assertEqual(self.mgr.scheduler.profile_id, DEFAULT_PROFILE_ID)
+        self.assertIsNot(by_id[p1["id"]]["settings"], by_id[p2["id"]]["settings"])
+        self.assertIsNot(by_id[p1["id"]]["settings"], by_id[DEFAULT_PROFILE_ID]["settings"])
+        self.assertIs(self.mgr.scheduler, self.created[0].scheduler)
 
     def test_delete_running_profile_rejected_and_view_switch_never_stops(self):
         p1 = self.store.create("运行号")

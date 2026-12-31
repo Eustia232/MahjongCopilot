@@ -21,7 +21,11 @@ from common.lan_str import LanStr
 from common.scheduler import SchedulerService
 from common.game_result import GameResultTracker
 from common.maka_rating import MakaRatingWorker
-from common.run_profile import MODEL_OVERRIDE_KEYS, plan_runtime_overrides
+from common.run_profile import (
+    MODEL_OVERRIDE_KEYS,
+    plan_runtime_overrides,
+    resolve_runtime_overrides,
+)
 from common.browser_profiles import BrowserProfileStore, ProfileError
 from common import utils
 from bot import Bot, get_bot
@@ -317,7 +321,13 @@ class BotManager:
         modified.  Model changes request a bot reload; browser/model/automation
         consumers read the overlay through normal ``self.st.<attr>`` access.
         """
-        overrides = plan_runtime_overrides(plan)
+        staged = getattr(self.st, "scheduled_settings", {}) or {}
+        try:
+            overrides = resolve_runtime_overrides(staged)
+        except ValueError as exc:
+            LOGGER.warning("Invalid profile scheduled settings ignored: %s", exc)
+            overrides = {}
+        overrides.update(plan_runtime_overrides(plan))
         old = self.st.get_runtime_overrides() if hasattr(self.st, "get_runtime_overrides") else {}
         if hasattr(self.st, "set_runtime_overrides"):
             self.st.set_runtime_overrides(overrides)

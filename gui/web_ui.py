@@ -32,6 +32,7 @@ from common.mj_helper import GameInfo, MJAI_AKA_DORAS, MJAI_TILES_34, MjaiType
 from common.scheduler import PlanValidationError as _SchedulePlanError
 from common.scheduler import normalize_plans as _normalize_schedule_plans
 from common.browser_profiles import ProfileError
+from common.run_profile import normalize_scheduled_settings
 from common.settings import (
     BROWSER_WS_CAPTURE_MODES,
     DEFAULT_UI_COLOR_MODE,
@@ -627,6 +628,7 @@ def _snapshot(
                 for p in getattr(st, "schedule_plans", [])
                 if isinstance(p, dict)
             ],
+            "scheduled_settings": dict(getattr(st, "scheduled_settings", {}) or {}),
         },
         "meta": {
             "model_types": list(MODEL_TYPE_STRINGS),
@@ -771,6 +773,14 @@ def pending_settings(st, req):
                 value = _normalize_schedule_plans(value)
             except _SchedulePlanError as e:
                 raise InvalidSetting(str(e)) from None
+        elif key == "scheduled_settings":
+            try:
+                value = normalize_scheduled_settings(value)
+            except ValueError as e:
+                raise InvalidSetting(str(e)) from None
+            for model_key, category in (("model_file", "4p"), ("model_file_3p", "3p")):
+                if value.get(model_key):
+                    validate_model(value[model_key], category)
         else:
             raise InvalidSetting("unknown settings field")
         pending[key] = value

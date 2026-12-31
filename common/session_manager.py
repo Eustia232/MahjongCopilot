@@ -5,15 +5,36 @@ Switching the active profile only changes which worker the UI displays; it
 never stops other workers or closes their browsers.  Each worker has its own
 Chromium data directory, WebSocket parser, game state, AI bot and MITM port.
 Manual settings remain shared; only the default profile's worker hosts the
-global scheduler.
+its own settings, schedule and scheduler.
 """
 from __future__ import annotations
 
+import json
+import os
 import threading
+from pathlib import Path
 from typing import Any
 
 from common.browser_profiles import BrowserProfileStore, DEFAULT_PROFILE_ID, ProfileError
 from common.log_helper import LOGGER
+
+
+class _ActiveSettingsProxy:
+    """Forwards all Settings reads/writes to the active profile's Settings."""
+
+    def __init__(self, manager: "MultiSessionManager") -> None:
+        object.__setattr__(self, "_mgr", manager)
+
+    def __getattr__(self, name):
+        mgr = object.__getattribute__(self, "_mgr")
+        return getattr(mgr.active_settings(), name)
+
+    def __setattr__(self, name, value):
+        if name == "_mgr":
+            object.__setattr__(self, name, value)
+            return
+        mgr = object.__getattribute__(self, "_mgr")
+        setattr(mgr.active_settings(), name, value)
 
 
 class MultiSessionManager:
@@ -22,16 +43,69 @@ class MultiSessionManager:
     def __init__(self, setting, profile_store=None, worker_factory=None) -> None:
         self.st = setting
         self.profile_store = profile_store or BrowserProfileStore()
-        self._worker_factory = worker_factory or self._default_worker_factory
         self._lock = threading.RLock()
+        try:
+            setting._state_lock = self._lock
+        except Exception:  # pylint: disable=broad-except
+            pass
+        self._settings_by_profile: dict[str, Any] = {DEFAULT_PROFILE_ID: setting}
+        self.settings_proxy = _ActiveSettingsProxy(self)
+        self._worker_factory = worker_factory or self._default_worker_factory
         self._workers: dict[str, Any] = {}
         self._indices: dict[str, int] = {DEFAULT_PROFILE_ID: 0}
         self._started = False
 
-    def _default_worker_factory(self, *, profile_id, index, enable_scheduler, mitm_port_override):
+    def _settings_path(self, profile_id: str) -> Path:
+        return Path(self.profile_store.base_dir) / "profile_settings" / f"{profile_id}.json"
+
+    def _ensure_settings_locked(self, profile_id: str):
+        settings = self._settings_by_profile.get(profile_id)
+        if settings is not None:
+            return settings
+        if profile_id == DEFAULT_PROFILE_ID:
+            self._settings_by_profile[profile_id] = self.st
+            return self.st
+        from common.settings import Settings
+        path = self._settings_path(profile_id)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if not path.is_file():
+            seed = {
+                k: v for k, v in vars(self.st).items()
+                if not k.startswith("_") and not callable(v)
+            }
+            seed["schedule_enabled"] = False
+            seed["schedule_plans"] = []
+            seed["scheduled_settings"] = {}
+            seed["quick_stop_mode"] = "off"
+            seed["auto_launch_browser"] = False
+            tmp = path.with_suffix(path.suffix + ".tmp")
+            tmp.write_text(json.dumps(seed, ensure_ascii=False, indent=4), encoding="utf-8")
+            os.replace(tmp, path)
+        settings = Settings(str(path))
+        try:
+            settings._state_lock = self._lock
+        except Exception:  # pylint: disable=broad-except
+            pass
+        self._settings_by_profile[profile_id] = settings
+        return settings
+
+    def settings_for(self, profile_id: str):
+        """Return (and lazily create) the Settings object for a profile."""
+        with self._lock:
+            return self._ensure_settings_locked(profile_id)
+
+    def active_settings(self):
+        with self._lock:
+            active_id = self.profile_store.active_id()
+            if self.profile_store.get(active_id) is None:
+                active_id = DEFAULT_PROFILE_ID
+            return self._ensure_settings_locked(active_id)
+
+    def _default_worker_factory(self, *, profile_id, index, enable_scheduler,
+                                mitm_port_override, settings=None):
         from bot_manager import BotManager
         return BotManager(
-            self.st,
+            settings if settings is not None else self.settings_for(profile_id),
             profile_store=self.profile_store,
             profile_id=profile_id,
             enable_scheduler=enable_scheduler,
@@ -58,13 +132,15 @@ class MultiSessionManager:
         if profile is None:
             raise ProfileError("账号档案不存在")
         index = self._index_for_locked(profile_id)
+        profile_settings = self._ensure_settings_locked(profile_id)
         base_port = int(getattr(self.st, "mitm_port", 10999) or 10999)
         port_override = None if index == 0 else base_port + index * 2
         worker = self._worker_factory(
             profile_id=profile_id,
             index=index,
-            enable_scheduler=(profile_id == DEFAULT_PROFILE_ID),
+            enable_scheduler=True,
             mitm_port_override=port_override,
+            settings=profile_settings,
         )
         self._workers[profile_id] = worker
         return worker
@@ -85,21 +161,26 @@ class MultiSessionManager:
             raise AttributeError(name)
         return getattr(self._active_worker(), name)
 
-    @property
-    def scheduler(self):
-        """Global scheduler always belongs to the default-profile worker."""
-        return self._ensure_worker(DEFAULT_PROFILE_ID).scheduler
-
     # ------------------------------------------------------------------ lifecycle
     def start(self):
-        """Start the primary worker (and its global scheduler) at app launch."""
+        """Start default worker plus any profile whose own schedule is enabled."""
         with self._lock:
             if self._started:
                 return
             self._started = True
-            worker = self._ensure_worker_locked(DEFAULT_PROFILE_ID)
-        if not worker.is_running():
-            worker.start()
+            ids = [DEFAULT_PROFILE_ID]
+            for profile in self.profile_store.list_profiles():
+                pid = profile["id"]
+                if pid != DEFAULT_PROFILE_ID:
+                    try:
+                        if bool(getattr(self._ensure_settings_locked(pid), "schedule_enabled", False)):
+                            ids.append(pid)
+                    except Exception:  # pylint: disable=broad-except
+                        pass
+            workers = [self._ensure_worker_locked(pid) for pid in ids]
+        for worker in workers:
+            if not worker.is_running():
+                worker.start()
 
     def stop(self, join_thread: bool = True):
         workers = self._collect_workers()
@@ -195,6 +276,11 @@ class MultiSessionManager:
         with self._lock:
             self._workers.pop(profile_id, None)
             self._indices.pop(profile_id, None)
+            self._settings_by_profile.pop(profile_id, None)
+        try:
+            self._settings_path(profile_id).unlink(missing_ok=True)
+        except OSError:
+            pass
         self._active_worker()
 
     def set_profile_credentials(self, profile_id: str, account, password=None,

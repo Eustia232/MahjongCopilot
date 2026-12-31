@@ -12,6 +12,7 @@ from typing import Callable
 from .log_helper import LOGGER
 from .lan_str import LanStr, LAN_OPTIONS
 from .scheduler import PlanValidationError, normalize_plans
+from .run_profile import normalize_scheduled_settings
 from . import utils
 
 DEFAULT_SETTING_FILE = 'settings.json'
@@ -196,6 +197,14 @@ class Settings:
         self.schedule_enabled:bool = self._get_value("schedule_enabled", False, self.valid_bool)
         raw_plans = self._settings_dict.get("schedule_plans", [])
         self.schedule_plans:list = self._normalize_schedule_plans(raw_plans)
+        # Per-profile scheduled-run execution settings (separate from manual
+        # values above).  Empty means scheduled runs inherit manual settings.
+        try:
+            self.scheduled_settings: dict = normalize_scheduled_settings(
+                self._settings_dict.get("scheduled_settings", {}))
+        except Exception as exc:  # pylint: disable=broad-except
+            LOGGER.warning("Invalid scheduled_settings (%s); using empty overrides", exc)
+            self.scheduled_settings = {}
 
         self.save_json()
         LOGGER.info("Settings initialized and saved to %s", self._json_file)

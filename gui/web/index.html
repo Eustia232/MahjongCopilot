@@ -1349,7 +1349,7 @@
 <div id="settings-modal" class="modal-backdrop" onclick="if(event.target===this) closeSettingsModal()">
   <div class="modal">
     <div class="modal-head">
-      <div class="modal-title">设置</div>
+      <div class="modal-title">设置 <span id="settings-profile-badge" class="pill mono" style="margin-left:8px;"></span></div>
       <button class="btn btn-ghost" style="padding:4px 9px;" onclick="closeSettingsModal()">✕</button>
     </div>
     <div class="tabs">
@@ -1571,7 +1571,7 @@
 
       <div id="tab-schedule" class="tab-pane">
         <div class="sched-tip" style="padding:0 0 10px;">
-          <b>手动与定时分开：</b>「常规与外观 / AI 模型 / 自动与拟人」中的设置是<b>手动执行</b>的默认值；每个定时计划可在下方单独覆盖无头模式、4P 模型、AI 变笨档位、硬件无头与 MAKA，未覆盖项跟随手动设置，计划结束后恢复手动设置。
+          <b>每个账号分开、手动与定时也分开：</b>「常规与外观 / AI 模型 / 自动与拟人」是<b>当前账号的手动执行设置</b>；下方「本账号定时任务专属设置」只在该账号的定时任务启动的会话中生效，不影响手动打牌，也不会影响其他账号。切换顶部账号档案后，这里显示的是该账号自己的设置与计划。
         </div>
         <div class="sched-master">
           <div>
@@ -1579,6 +1579,17 @@
             <div class="sched-master-sub">按下面的计划自动开始与结束；每场独立计时，互不影响。</div>
           </div>
           <label class="switch"><input id="s-sched-enabled" type="checkbox"><span class="slider"></span></label>
+        </div>
+        <div style="margin:10px 0 12px;padding:10px 12px;border:1px solid var(--border);border-radius:12px;background:var(--surface-2);">
+          <div style="font-size:12px;font-weight:700;margin-bottom:4px;">本账号定时任务专属设置</div>
+          <div class="sched-tip" style="padding:0 0 8px;">留空/跟随手动 = 使用上方当前账号的手动设置。保存后仅定时任务启动的会话使用这些值，手动启动仍使用手动设置。</div>
+          <div class="form-grid">
+            <div class="field"><label>定时 4P 模型</label><select id="s-sched-model"></select></div>
+            <div class="field"><label>定时无头模式</label><select id="s-sched-headless"><option value="">跟随手动</option><option value="1">开启</option><option value="0">关闭</option></select></div>
+            <div class="field"><label>定时硬件无头</label><select id="s-sched-hw"><option value="">跟随手动</option><option value="1">开启</option><option value="0">关闭</option></select></div>
+            <div class="field"><label>定时 AI 变笨</label><select id="s-sched-ai"><option value="">跟随手动</option><option value="0">关闭</option><option value="1">1 档</option><option value="2">2 档</option><option value="3">3 档</option><option value="4">4 档</option><option value="5">5 档</option></select></div>
+            <div class="field"><label>定时自动 MAKA</label><select id="s-sched-maka"><option value="">跟随手动</option><option value="1">开启</option><option value="0">关闭</option></select></div>
+          </div>
         </div>
         <div id="sched-plans"></div>
         <button type="button" class="sched-add" onclick="addSchedPlan()">
@@ -2079,14 +2090,6 @@ function renderPlanCard(p, idx) {
       <span class="plan-mini-label">重复</span>
       <div class="day-chips">${days}</div>
     </div>
-    <div class="plan-exec-row">
-      <span class="plan-mini-label">定时专属</span>
-      <label>无头<select data-field="exec-headless" aria-label="计划无头模式">${schedBoolOptions(p.headless_mode)}</select></label>
-      <label>4P模型<select data-field="exec-model" aria-label="计划 4P 模型">${schedModelOptions(p.model_file)}</select></label>
-      <label>变笨<select data-field="exec-ai" aria-label="计划 AI 变笨档位">${schedAiOptions(p.ai_randomize_level)}</select></label>
-      <label>硬件无头<select data-field="exec-hw" aria-label="计划硬件无头">${schedBoolOptions(p.hardware_headless)}</select></label>
-      <label>MAKA<select data-field="exec-maka" aria-label="计划自动 MAKA">${schedBoolOptions(p.auto_maka_rating)}</select></label>
-    </div>
   </div>`;
 }
 function renderSchedPlans() {
@@ -2319,12 +2322,74 @@ function syncAiRandomizeRows() {
   if (level) level.disabled = !enabled;
 }
 
+function hydrateScheduledSettings(cfg) {
+  const ss = (cfg && cfg.scheduled_settings) || {};
+  const sel = document.getElementById('s-sched-model');
+  if (sel) {
+    const models = ((latestState && latestState.models) || []).filter(m => modelCategory(m) === '4p');
+    const cur = typeof ss.model_file === 'string' ? ss.model_file : '';
+    let html = `<option value=""${cur ? '' : ' selected'}>跟随手动</option>`;
+    for (const m of models) {
+      html += `<option value="${escHtml(m.name)}"${m.name === cur ? ' selected' : ''}>${escHtml(m.name)}</option>`;
+    }
+    if (cur && !models.some(m => m.name === cur)) {
+      html += `<option value="${escHtml(cur)}" selected>${escHtml(cur)}（未找到）</option>`;
+    }
+    sel.innerHTML = html;
+    sel.value = cur;
+  }
+  const tri = (id, key) => {
+    const el = document.getElementById(id);
+    if (!el) return;
+    el.value = typeof ss[key] === 'boolean' ? (ss[key] ? '1' : '0') : '';
+  };
+  tri('s-sched-headless', 'headless_mode');
+  tri('s-sched-hw', 'hardware_headless');
+  tri('s-sched-maka', 'auto_maka_rating');
+  const ai = document.getElementById('s-sched-ai');
+  if (ai) {
+    if (typeof ss.ai_randomize_enabled !== 'boolean') ai.value = '';
+    else if (!ss.ai_randomize_enabled) ai.value = '0';
+    else ai.value = String(ss.ai_randomize_level || 2);
+  }
+}
+
+function collectScheduledSettings() {
+  const out = {};
+  const model = document.getElementById('s-sched-model');
+  if (model && model.value) out.model_file = model.value;
+  for (const [id, key] of [
+    ['s-sched-headless', 'headless_mode'],
+    ['s-sched-hw', 'hardware_headless'],
+    ['s-sched-maka', 'auto_maka_rating'],
+  ]) {
+    const el = document.getElementById(id);
+    if (!el) continue;
+    if (el.value === '1') out[key] = true;
+    else if (el.value === '0') out[key] = false;
+  }
+  const ai = document.getElementById('s-sched-ai');
+  if (ai && ai.value !== '') {
+    if (ai.value === '0') {
+      out.ai_randomize_enabled = false;
+    } else {
+      out.ai_randomize_enabled = true;
+      out.ai_randomize_level = parseInt(ai.value, 10);
+    }
+  }
+  return out;
+}
+
 function openSettingsModal() {
   if (!latestState) return;
   const cfg = latestState.settings || {};
   const meta = latestState.meta || {};
   const plat = meta.platform || {};
   const models = latestState.models || [];
+  const profileState = latestState.profiles || {};
+  const activeProfile = (profileState.items || []).find(p => p.id === profileState.active_id);
+  const profileBadge = document.getElementById('settings-profile-badge');
+  if (profileBadge) profileBadge.textContent = activeProfile ? `当前账号：${activeProfile.name}` : '';
 
   document.getElementById('s-ui-theme').value = cfg.ui_theme || 'linear';
   document.getElementById('s-ui-mode').value = cfg.ui_color_mode || 'dark';
@@ -2388,6 +2453,7 @@ document.getElementById('s-watch').checked = cfg.watch_embedded !== false;
 
   document.getElementById('s-sched-enabled').checked = !!cfg.schedule_enabled;
   hydrateSchedPlans(cfg);
+  hydrateScheduledSettings(cfg);
 
   document.getElementById('s-join-level').value = String(cfg.auto_join_level ?? 1);
   document.getElementById('s-join-mode').value = cfg.auto_join_mode || '4E';
@@ -2468,6 +2534,7 @@ async function saveFullSettings(auto = true) {
     delay_random_upper: parseFloat(document.getElementById('s-dmax').value || '4'),
     schedule_enabled: document.getElementById('s-sched-enabled').checked,
     schedule_plans: collectSchedPlans(),
+    scheduled_settings: collectScheduledSettings(),
     auto_join_level: parseInt(document.getElementById('s-join-level').value || '1', 10),
     auto_join_mode: document.getElementById('s-join-mode').value,
   };
