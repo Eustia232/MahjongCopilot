@@ -933,6 +933,27 @@ class BotManager:
                     self._record_lobby_login_profile(liqimsg)
                 else:
                     LOGGER.warning("Ignoring duplicate lobby login")
+
+            elif (liqi_type, liqi_method) == (liqi.MsgType.RES, liqi.LiqiMethod.login):
+                # Password/account login uses .lq.Lobby.login (same ResLogin
+                # shape as oauth2Login).  The automation state machine must
+                # still receive the lobby-login notification, otherwise
+                # auto-join/auto-play never leaves NOT_RUNNING after a
+                # password-based auto-login.
+                data = liqimsg.get("data") if isinstance(liqimsg, dict) else {}
+                data = data if isinstance(data, dict) else {}
+                login_ok = not data.get("error") and bool(
+                    data.get("account_id") or data.get("account") or data.get("access_token")
+                )
+                if not login_ok:
+                    LOGGER.warning("Lobby password login was rejected (error=%s)", data.get("error"))
+                elif self.lobby_flow_id is None:
+                    LOGGER.info("Liqi method=%s type=%s bytes=%d", liqi_method, liqi_type, len(msg.content))
+                    self.lobby_flow_id = msg.flow_id
+                    self.automation.on_lobby_login(liqimsg)
+                    self._record_lobby_login_profile(liqimsg)
+                else:
+                    LOGGER.warning("Ignoring duplicate lobby login")
             
             elif (liqi_type, liqi_method) == (liqi.MsgType.REQ, liqi.LiqiMethod.authGame):
                 # Game Start request msg: found game flow, initialize game state

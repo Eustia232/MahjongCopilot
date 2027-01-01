@@ -6,11 +6,15 @@ import os
 import sys
 import unittest
 from types import SimpleNamespace
+from unittest.mock import MagicMock
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if ROOT not in sys.path:
     sys.path.insert(0, ROOT)
 
+import mitm
+from bot_manager import BotManager
+from liqi import LiqiMethod, MsgType
 from game.browser import GameBrowser
 
 
@@ -98,6 +102,47 @@ class CanvasLoginTests(unittest.TestCase):
         page = _EmptyPage()
         GameBrowser._perform_canvas_login(browser, {"account": "a", "password": "b"}, page)
         self.assertEqual(browser._auto_login_status["state"], "fallback_manual")
+
+
+class PasswordLoginLobbyNotificationTests(unittest.TestCase):
+    def _manager(self, liqimsg):
+        manager = BotManager.__new__(BotManager)
+        manager.lobby_flow_id = None
+        manager.game_flow_id = None
+        manager.liqi_parser = MagicMock()
+        manager.liqi_parser.parse.return_value = liqimsg
+        manager.game_result_tracker = MagicMock()
+        manager.automation = MagicMock()
+        manager._record_lobby_login_profile = MagicMock()
+        return manager
+
+    def _message(self, data):
+        return {
+            "type": MsgType.RES,
+            "method": LiqiMethod.login,
+            "data": data,
+        }
+
+    def test_successful_password_login_notifies_automation(self):
+        manager = self._manager(self._message({
+            "account_id": 123456,
+            "account": {"nickname": "tester"},
+        }))
+        msg = SimpleNamespace(type=mitm.WsType.MESSAGE, content=b"payload", flow_id="pw-lobby")
+        manager._process_msg(msg)
+        self.assertEqual(manager.lobby_flow_id, "pw-lobby")
+        manager.automation.on_lobby_login.assert_called_once()
+        manager._record_lobby_login_profile.assert_called_once()
+
+    def test_rejected_password_login_does_not_notify_automation(self):
+        manager = self._manager(self._message({
+            "error": {"code": 1, "message": "wrong password"},
+        }))
+        msg = SimpleNamespace(type=mitm.WsType.MESSAGE, content=b"payload", flow_id="pw-lobby")
+        manager._process_msg(msg)
+        self.assertIsNone(manager.lobby_flow_id)
+        manager.automation.on_lobby_login.assert_not_called()
+        manager._record_lobby_login_profile.assert_not_called()
 
 
 if __name__ == "__main__":
