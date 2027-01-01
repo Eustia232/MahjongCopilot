@@ -77,9 +77,15 @@ class WatchEmbedTests(unittest.TestCase):
             "requestFullscreenWatch()", "watch_fullscreen",
             "无头时在主窗口内嵌只读旁观",
             "cfg.watch_embedded !== false", "watch_embedded: document.getElementById('s-watch').checked",
+            "watchDecodeFrame(blob)", "AbortController", "WATCH_REQUEST_TIMEOUT_MS",
+            "WATCH_DECODE_TIMEOUT_MS", "watchNoteFailure", "WATCH_RELOAD_AFTER_MS",
+            "location.reload()",
         ):
             self.assertIn(marker, html)
         self.assertNotIn("无头时显示只读旁观小窗", html)
+        # WebView2 can stall on createImageBitmap(blob) for large frames; the
+        # preview must decode via <img> with timeouts/cancellation instead.
+        self.assertNotIn("await createImageBitmap(blob)", html)
 
     def test_fullscreen_action_is_local_only(self):
         source = (ROOT / "gui" / "web_ui.py").read_text(encoding="utf-8")

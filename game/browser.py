@@ -551,22 +551,38 @@ class GameBrowser:
             }""")
             if not box or box["w"] <= 0 or box["h"] <= 0:
                 raise RuntimeError("canvas not ready")
-            # The Unity WebGL input bridge accepts locator clicks +
-            # keyboard.insert_text reliably (verified on the live login
-            # canvas).  Coordinates are ratios of the canvas box, so they
-            # scale with the configured 16:9 viewport.
+            # Unity WebGL keeps hidden DOM inputs behind the canvas.  Sending
+            # the whole string with keyboard.insert_text can append to a
+            # remembered/prefilled field or arrive as one bulk edit that the
+            # Unity input bridge drops or truncates (the login RPC then carries
+            # a wrong password).  Clear each field first, then type with real
+            # per-character key events and leave time for Unity to commit the
+            # value before submitting.
+            # Coordinates are ratios of the canvas box, so they scale with the
+            # configured 16:9 viewport.
             page.bring_to_front()
             canvas = page.locator("#unity-canvas")
-            canvas.click(position={"x": box["w"] * 0.742, "y": box["h"] * 0.291})
-            page.wait_for_timeout(500)
-            page.keyboard.insert_text(cfg["account"])
-            page.wait_for_timeout(400)
-            canvas.click(position={"x": box["w"] * 0.742, "y": box["h"] * 0.401})
-            page.wait_for_timeout(400)
-            page.keyboard.insert_text(cfg["password"])
-            page.wait_for_timeout(500)
+
+            def fill_field(x_ratio: float, y_ratio: float, value: str, key_delay_ms: int) -> None:
+                canvas.click(position={"x": box["w"] * x_ratio, "y": box["h"] * y_ratio})
+                page.wait_for_timeout(450)
+                # Clear any prefilled account / remembered password before typing.
+                page.keyboard.press("Control+A")
+                page.wait_for_timeout(100)
+                page.keyboard.press("Backspace")
+                page.wait_for_timeout(150)
+                page.keyboard.type(value, delay=key_delay_ms)
+                page.wait_for_timeout(500)
+
+            fill_field(0.742, 0.291, str(cfg["account"]), 45)
+            fill_field(0.742, 0.401, str(cfg["password"]), 75)
+            page.wait_for_timeout(350)
             canvas.click(position={"x": box["w"] * 0.742, "y": box["h"] * 0.592})
-            LOGGER.info("Auto-login: submitted login form via canvas click/type")
+            LOGGER.info(
+                "Auto-login: typed credentials character-by-character and submitted "
+                "(account_chars=%d, password_chars=%d)",
+                len(str(cfg["account"])), len(str(cfg["password"])),
+            )
         except Exception as exc:  # pylint: disable=broad-except
             LOGGER.warning("Auto-login attempt failed: %s", exc)
             self._auto_login_status = {

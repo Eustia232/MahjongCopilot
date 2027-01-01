@@ -2770,6 +2770,37 @@ let watchTimer = null;
 let watchInFlight = false;
 let watchHasFrame = false;
 let watchFailures = 0;
+let watchActive = null;
+let watchFailureSince = 0;
+const WATCH_REQUEST_TIMEOUT_MS = 4500;
+const WATCH_DECODE_TIMEOUT_MS = 3000;
+const WATCH_RELOAD_AFTER_MS = 12000;
+const WATCH_RELOAD_COOLDOWN_MS = 60000;
+
+function watchNoteFailure() {
+  const now = Date.now();
+  if (!watchFailureSince) watchFailureSince = now;
+  if (!watchHasFrame) return;
+  if (now - watchFailureSince < WATCH_RELOAD_AFTER_MS) return;
+  // A long-lived WebView2 page can degrade after thousands of large frame
+  // decodes: every poll fails while the backend keeps serving valid frames.
+  // Reload only the UI page (backend/browser stay untouched), with a
+  // session-scoped cooldown so a genuinely dead backend cannot reload-loop.
+  let last = 0;
+  try { last = Number(sessionStorage.getItem('mjcWatchAutoReloadAt') || 0); } catch (_) {}
+  if (now - last < WATCH_RELOAD_COOLDOWN_MS) return;
+  try { sessionStorage.setItem('mjcWatchAutoReloadAt', String(now)); } catch (_) {}
+  location.reload();
+}
+
+function watchCancelInFlight() {
+  const token = watchActive;
+  watchActive = null;
+  watchInFlight = false;
+  if (token && typeof token.abort === 'function') {
+    try { token.abort(); } catch (_) { /* ignore */ }
+  }
+}
 
 function watchPatchPhase(message) {
   const box = document.getElementById('watch-placeholder');
@@ -2783,6 +2814,8 @@ function stopWatchStream() {
   watchGeneration++;
   watchHasFrame = false;
   watchFailures = 0;
+  watchFailureSince = 0;
+  watchCancelInFlight();
   if (watchTimer !== null) {
     clearTimeout(watchTimer);
     watchTimer = null;
@@ -2793,8 +2826,10 @@ function startWatchStream() {
   if (watchStreamOn) return;
   watchStreamOn = true;
   const gen = ++watchGeneration;
+  watchCancelInFlight();
   watchHasFrame = false;
   watchFailures = 0;
+  watchFailureSince = 0;
   watchPatchPhase('等待无头画面…');
   setPill('watch-pill', 'WAIT', 'warn');
   const canvas = document.getElementById('watch-canvas');
@@ -2807,34 +2842,68 @@ function startWatchStream() {
   watchPollFrame(gen);
 }
 
+// Decode through an <img> element rather than createImageBitmap(blob).
+// WebView2 (the native desktop shell) can fail or stall on the latter for
+// large PNG frames, which used to leave the watch card stuck on WAIT forever.
+function watchDecodeFrame(blob) {
+  return new Promise((resolve, reject) => {
+    const url = URL.createObjectURL(blob);
+    const img = new Image();
+    let done = false;
+    let timer = null;
+    const finish = (err) => {
+      if (done) return;
+      done = true;
+      if (timer !== null) clearTimeout(timer);
+      URL.revokeObjectURL(url);
+      img.onload = null;
+      img.onerror = null;
+      if (err) reject(err); else resolve(img);
+    };
+    timer = setTimeout(() => finish(new Error('watch frame decode timeout')), WATCH_DECODE_TIMEOUT_MS);
+    img.onload = () => finish(null);
+    img.onerror = () => finish(new Error('watch frame decode failed'));
+    img.src = url;
+  });
+}
+
 async function watchPollFrame(gen) {
   if (gen !== watchGeneration || !watchStreamOn) return;
   if (watchInFlight) {
     watchTimer = setTimeout(() => watchPollFrame(gen), 120);
     return;
   }
+  // A per-request timeout/abort token guarantees a stalled fetch or decode
+  // can never freeze watchInFlight forever; a new generation also cancels
+  // the previous generation's in-flight request.
+  const ctrl = (typeof AbortController !== 'undefined') ? new AbortController() : null;
+  const token = ctrl || { abort() {} };
+  watchActive = token;
   watchInFlight = true;
+  const timeoutId = ctrl
+    ? setTimeout(() => { try { ctrl.abort(); } catch (_) { /* ignore */ } }, WATCH_REQUEST_TIMEOUT_MS)
+    : null;
   try {
     const base = (window.MJCBridge && typeof window.MJCBridge.getApiBase === 'function')
       ? window.MJCBridge.getApiBase() : '';
     const headers = {};
-    const token = (window.MJCBridge && typeof window.MJCBridge.getToken === 'function')
+    const authToken = (window.MJCBridge && typeof window.MJCBridge.getToken === 'function')
       ? window.MJCBridge.getToken() : '';
-    if (token) headers['X-MJC-Token'] = token;
+    if (authToken) headers['X-MJC-Token'] = authToken;
     const res = await fetch(base + '/api/watch/frame?t=' + Date.now(), {
       method: 'GET', cache: 'no-store', headers,
+      signal: ctrl ? ctrl.signal : undefined,
     });
     if (gen !== watchGeneration || !watchStreamOn) return;
     if (res.status === 200) {
       const blob = await res.blob();
-      const bitmap = await createImageBitmap(blob);
-      if (gen !== watchGeneration || !watchStreamOn) {
-        bitmap.close();
-        return;
-      }
+      if (gen !== watchGeneration || !watchStreamOn) return;
+      const img = await watchDecodeFrame(blob);
+      if (gen !== watchGeneration || !watchStreamOn) return;
       const canvas = document.getElementById('watch-canvas');
-      const w = bitmap.width;
-      const h = bitmap.height;
+      const w = img.naturalWidth;
+      const h = img.naturalHeight;
+      if (!w || !h) throw new Error('empty watch frame');
       if (canvas.width !== w || canvas.height !== h) {
         canvas.width = w;
         canvas.height = h;
@@ -2843,10 +2912,10 @@ async function watchPollFrame(gen) {
       if (stage) stage.style.aspectRatio = w + ' / ' + h;
       const ctx = canvas.getContext('2d');
       ctx.clearRect(0, 0, w, h);
-      ctx.drawImage(bitmap, 0, 0);
-      bitmap.close();
+      ctx.drawImage(img, 0, 0, w, h);
       watchHasFrame = true;
       watchFailures = 0;
+      watchFailureSince = 0;
       document.getElementById('watch-placeholder').classList.add('hidden');
       setPill('watch-pill', 'LIVE', 'ok');
       const meta = document.getElementById('watch-meta');
@@ -2861,6 +2930,7 @@ async function watchPollFrame(gen) {
       setPill('watch-pill', 'AUTH', 'err');
     } else {
       watchFailures++;
+      watchNoteFailure();
       if (!watchHasFrame) {
         watchPatchPhase('暂时无法获取旁观画面，正在重试…');
         setPill('watch-pill', 'WAIT', 'warn');
@@ -2873,6 +2943,7 @@ async function watchPollFrame(gen) {
   } catch (_) {
     if (gen === watchGeneration && watchStreamOn) {
       watchFailures++;
+      watchNoteFailure();
       // A single transient timeout is normal while Playwright is busy.
       // Never cover the last good frame for brief hiccups.
       if (!watchHasFrame) {
@@ -2885,7 +2956,11 @@ async function watchPollFrame(gen) {
       }
     }
   } finally {
-    watchInFlight = false;
+    if (timeoutId !== null) clearTimeout(timeoutId);
+    if (watchActive === token) {
+      watchActive = null;
+      watchInFlight = false;
+    }
     if (gen === watchGeneration && watchStreamOn) {
       watchTimer = setTimeout(() => watchPollFrame(gen), 160);
     }

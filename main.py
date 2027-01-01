@@ -31,9 +31,16 @@ def main():
         raise SystemExit(run_native_shell(sys.argv[idx + 1]))
 
     from common import utils
+    from common.single_instance import acquire_single_instance
     from common.log_helper import LogHelper
     from common.settings import Settings
     from common.session_manager import MultiSessionManager
+
+    # The native shell keeps running in the system tray after its window is
+    # closed.  Reuse that instance instead of starting a second copy that
+    # shares profile directories and fails to bind the local MITM ports.
+    if not acquire_single_instance(utils.app_root()):
+        return
 
     LogHelper.config_logging()
     setting = Settings()

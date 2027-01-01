@@ -448,6 +448,17 @@ class BotManager:
             return False
         return True
 
+    def _mitm_transport_required(self) -> bool:
+        """Whether the active capture path depends on the local MITM proxy.
+
+        Direct Playwright WebSocket capture does not route the browser through
+        MITM, so a dead/unbound MITM server (for example because a stale
+        background instance still owns the port) must not surface as
+        "对局发生错误" on the overlay.  MITM/extension/proxy-injection modes
+        still report a missing MITM server as a game error.
+        """
+        return not self._direct_ws_capture_enabled()
+
     def _clear_quick_stop_runtime(self):
         with self._quick_stop_lock:
             self._quick_stop_active = False
@@ -845,11 +856,12 @@ class BotManager:
     def _loop_post_msg(self):
         # things to do in every loop after processing msg
         # check mitm
-        if self.mitm_server.is_running() is False:
+        if self.mitm_server.is_running() is False and self._mitm_transport_required():
             self.game_exception = utils.MITMException("MITM server stopped")
-        else:   # clear exception
-            if isinstance(self.game_exception, utils.MITMException):
-                self.game_exception = None
+        elif isinstance(self.game_exception, utils.MITMException):
+            # clear once MITM is healthy, or when the active transport is
+            # direct Playwright capture and never uses MITM in the first place
+            self.game_exception = None
                 
         # check overlay
         if self.browser and self.browser.is_page_normal():
